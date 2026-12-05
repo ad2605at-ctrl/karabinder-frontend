@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FlatList, Image, Modal, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Image, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { sampleCards, type ContactCard } from './src/sampleCards';
@@ -54,16 +54,7 @@ export default function App() {
           </View>
         </View>
       </SafeAreaView>
-      <Modal
-        visible={registrationOpen}
-        animationType="slide"
-        presentationStyle="fullScreen"
-        onRequestClose={closeRegistration}
-      >
-        <SafeAreaProvider>
-          <RegistrationScreen onDone={closeRegistration} />
-        </SafeAreaProvider>
-      </Modal>
+      {registrationOpen && <RegistrationScreen onDone={closeRegistration} />}
     </SafeAreaProvider>
   );
 }
