@@ -1,5 +1,7 @@
-import { FlatList, Image, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { useState } from 'react';
+import { FlatList, Image, Modal, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { RegistrationScreen } from './src/RegistrationScreen';
 import { sampleCards, type ContactCard } from './src/sampleCards';
 
 const cardsByLastMeeting = [...sampleCards].sort((a, b) => b.lastMetOn.localeCompare(a.lastMetOn));
@@ -26,6 +28,9 @@ function CardRow({ card }: { card: ContactCard }) {
 }
 
 export default function App() {
+  const [registrationOpen, setRegistrationOpen] = useState(false);
+  const closeRegistration = () => setRegistrationOpen(false);
+
   return (
     <SafeAreaProvider>
       <SafeAreaView style={styles.screen}>
@@ -38,8 +43,27 @@ export default function App() {
             renderItem={({ item }) => <CardRow card={item} />}
             ListEmptyComponent={<Text style={styles.empty}>登録された名刺はまだありません</Text>}
           />
+          <View style={styles.footer}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setRegistrationOpen(true)}
+              style={({ pressed }) => [styles.registerButton, pressed && styles.registerPressed]}
+            >
+              <Text style={styles.registerLabel}>＋ 登録</Text>
+            </Pressable>
+          </View>
         </View>
       </SafeAreaView>
+      <Modal
+        visible={registrationOpen}
+        animationType="slide"
+        presentationStyle="fullScreen"
+        onRequestClose={closeRegistration}
+      >
+        <SafeAreaProvider>
+          <RegistrationScreen onDone={closeRegistration} />
+        </SafeAreaProvider>
+      </Modal>
     </SafeAreaProvider>
   );
 }
@@ -103,5 +127,28 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     fontSize: 16,
     color: '#4f655a',
+  },
+  footer: {
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderColor: '#bdc8be',
+  },
+  registerButton: {
+    minHeight: 48,
+    minWidth: 136,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 24,
+    borderRadius: 24,
+    backgroundColor: '#205c4a',
+  },
+  registerPressed: {
+    backgroundColor: '#174737',
+  },
+  registerLabel: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#ffffff',
   },
 });
