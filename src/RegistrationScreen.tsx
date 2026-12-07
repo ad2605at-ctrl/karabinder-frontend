@@ -1,24 +1,42 @@
 import { CameraView } from 'expo-camera';
+import { randomUUID } from 'expo-crypto';
+import { useRef } from 'react';
 import { Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useCardCamera } from './useCardCamera';
 import { useConversationRecording } from './useConversationRecording';
+import { saveRecord, type AudioClip, type SavedRecord } from './records';
 
 function formatDuration(milliseconds: number) {
   const seconds = Math.floor(milliseconds / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-export function RegistrationScreen({ onDone }: { onDone: () => void }) {
-  const recording = useConversationRecording(onDone);
+export function RegistrationScreen({ onDone }: { onDone: (record?: SavedRecord) => void }) {
+  const registration = useRef<{ id: string; date: Date } | null>(null);
+  if (!registration.current) registration.current = { id: randomUUID(), date: new Date() };
   const camera = useCardCamera();
+  async function save(clips: AudioClip[]) {
+    if (!camera.photoUri && clips.length === 0) {
+      onDone();
+      return;
+    }
+    const { id, date } = registration.current!;
+    const record = await saveRecord(id, date, camera.photoUri, clips);
+    onDone(record);
+  }
+  const recording = useConversationRecording(save);
+  const cameraBusy = camera.phase === 'requesting' || camera.phase === 'capturing';
+  const finish = () => {
+    if (!cameraBusy) void recording.finish();
+  };
   const shutterDisabled = camera.phase !== 'ready' && camera.phase !== 'idle';
   const cameraLabel = camera.live ? 'シャッター' : camera.photoUri ? '撮り直す' : '撮影';
   const stateLabel = recording.sessionOpen
     ? (recording.isRecording ? '録音中' : '録音待機中')
     : '録音停止';
   return (
-    <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={recording.finish}>
+    <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={finish}>
       <SafeAreaProvider>
         <SafeAreaView style={styles.screen}>
           <View style={styles.page}>
@@ -26,11 +44,11 @@ export function RegistrationScreen({ onDone }: { onDone: () => void }) {
               <Text accessibilityRole="header" style={styles.title}>新規登録</Text>
               <Pressable
                 accessibilityRole="button"
-                disabled={recording.busy}
-                onPress={recording.finish}
+                disabled={recording.busy || cameraBusy}
+                onPress={finish}
                 style={({ pressed }) => [styles.done, pressed && styles.donePressed]}
               >
-                <Text style={styles.doneLabel}>完了</Text>
+                <Text style={styles.doneLabel}>{recording.busy ? '処理中…' : '完了'}</Text>
               </Pressable>
             </View>
             <View style={styles.preview}>
@@ -47,7 +65,7 @@ export function RegistrationScreen({ onDone }: { onDone: () => void }) {
                   />
                   <Pressable
                     accessibilityRole="button"
-                    disabled={camera.phase === 'capturing'}
+                    disabled={camera.phase === 'capturing' || recording.busy}
                     onPress={camera.cancel}
                     style={styles.cancel}
                   >

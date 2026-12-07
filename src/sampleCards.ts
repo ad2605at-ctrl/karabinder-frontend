@@ -1,7 +1,7 @@
 import type { ImageSourcePropType } from 'react-native';
 
 export type ContactCard = {
-  id: number;
+  id: number | string;
   name: string;
   company: string | null;
   // A calendar day in YYYY-MM-DD format, independent of when the card was photographed.
