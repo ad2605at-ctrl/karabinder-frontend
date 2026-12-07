@@ -1,0 +1,106 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const { test } = require('node:test');
+const ts = require('typescript');
+
+// Run the production store against real temporary files, replacing only the
+// Expo native bridge. Device integration is covered by the README checklist.
+function setup(t) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'karabinder-records-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  let failAt = '';
+  class Entry {
+    constructor(...parts) { this.uri = path.join(...parts.map(p => typeof p === 'string' ? p : p.uri)); }
+    get exists() { return fs.existsSync(this.uri); }
+    get name() { return path.basename(this.uri); }
+    delete() { fs.rmSync(this.uri, { recursive: true }); }
+    async move(to) {
+      if (failAt === 'move') throw Error('Simulated move failure');
+      fs.renameSync(this.uri, to.uri);
+      this.uri = to.uri;
+    }
+  }
+  class File extends Entry {
+    async copy(to) {
+      if (failAt === to.name) throw Error('Simulated copy failure');
+      fs.copyFileSync(this.uri, to.uri);
+    }
+    async write(text) {
+      if (failAt === 'write') throw Error('Simulated write failure');
+      fs.writeFileSync(this.uri, text);
+    }
+    async text() { return fs.readFileSync(this.uri, 'utf8'); }
+  }
+  class Directory extends Entry {
+    create() { fs.mkdirSync(this.uri, { recursive: true }); }
+    list() {
+      return fs.readdirSync(this.uri, { withFileTypes: true })
+        .map(e => e.isDirectory() ? new Directory(this, e.name) : new File(this, e.name));
+    }
+  }
+  const exports = {};
+  const source = fs.readFileSync(path.join(__dirname, '../src/records.ts'), 'utf8');
+  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  function load() {
+    const output = {};
+    vm.runInNewContext(js, { exports: output, require: () => ({ Directory, File, Paths: { document: base } }) });
+    return output;
+  }
+  Object.assign(exports, load());
+  const photo = path.join(base, 'source.jpg'), audio = path.join(base, 'source.m4a');
+  fs.writeFileSync(photo, 'synthetic-photo');
+  fs.writeFileSync(audio, 'synthetic-audio');
+  return { store: exports, load, base, photo, clips: [{ uri: audio, durationMillis: 2500 }], fail: value => { failAt = value; } };
+}
+
+const date = new Date(2026, 11, 7, 23, 59);
+test('media survives source removal and store reload; retry keeps one record', async t => {
+  const { store, load, photo, clips } = setup(t);
+  const record = await store.saveRecord('one', date, photo, clips);
+  assert.equal(record.lastMetOn, '2026-12-07');
+  fs.unlinkSync(photo);
+  fs.unlinkSync(clips[0].uri);
+  const fresh = load();
+  assert.equal((await fresh.loadRecords()).records.length, 1);
+  assert.equal(fs.readFileSync(fresh.recordFileUri('one', 'photo.jpg'), 'utf8'), 'synthetic-photo');
+  assert.equal(fs.readFileSync(fresh.recordFileUri('one', 'audio-0.m4a'), 'utf8'), 'synthetic-audio');
+  await fresh.saveRecord('one', date, photo, clips);
+  assert.equal((await fresh.loadRecords()).records.length, 1);
+});
+
+test('photo-only, audio-only and multiple audio clips; empty registration rejected', async t => {
+  const { store, photo, clips } = setup(t);
+  await store.saveRecord('photo', date, photo, []);
+  const audio = await store.saveRecord('audio', date, null, [...clips, ...clips]);
+  assert.equal(audio.audio.length, 2);
+  assert.equal(audio.photo, null);
+  await assert.rejects(store.saveRecord('empty', date, null, []));
+  assert.equal((await store.loadRecords()).records.length, 2);
+});
+
+for (const point of ['audio-0.m4a', 'write', 'move']) {
+  test('failure at ' + point + ' preserves sources and retries without duplicates', async t => {
+    const { store, fail, photo, clips } = setup(t);
+    fail(point);
+    await assert.rejects(store.saveRecord('retry', date, photo, clips));
+    assert.equal((await store.loadRecords()).records.length, 0);
+    assert(fs.existsSync(photo) && fs.existsSync(clips[0].uri));
+    fail('');
+    await store.saveRecord('retry', date, photo, clips);
+    assert.equal((await store.loadRecords()).records.length, 1);
+  });
+}
+
+test('unreadable record is reported while other records remain available', async t => {
+  const { store, base, photo } = setup(t);
+  await store.saveRecord('good', date, photo, []);
+  await store.saveRecord('bad', date, photo, []);
+  fs.writeFileSync(path.join(base, 'karabinder-records/bad/record.json'), '{');
+  const result = await store.loadRecords();
+  assert.equal(result.unreadable, 1);
+  assert.equal(result.records.length, 1);
+  assert.equal(result.records[0].id, 'good');
+});

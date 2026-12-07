@@ -1,10 +1,16 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FlatList, Image, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { sampleCards, type ContactCard } from './src/sampleCards';
+import { loadRecords, recordFileUri, type SavedRecord } from './src/records';
 
-const cardsByLastMeeting = [...sampleCards].sort((a, b) => b.lastMetOn.localeCompare(a.lastMetOn));
+function savedCard(record: SavedRecord): ContactCard {
+  return {
+    id: record.id, name: '氏名未登録', company: null, lastMetOn: record.lastMetOn,
+    thumbnail: record.photo ? { uri: recordFileUri(record.id, record.photo) } : undefined,
+  };
+}
 
 function CardRow({ card }: { card: ContactCard }) {
   const day = card.lastMetOn.replace(/-/g, '/');
@@ -29,7 +35,33 @@ function CardRow({ card }: { card: ContactCard }) {
 
 export default function App() {
   const [registrationOpen, setRegistrationOpen] = useState(false);
-  const closeRegistration = () => setRegistrationOpen(false);
+  const [records, setRecords] = useState<SavedRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [notice, setNotice] = useState('');
+  async function reloadRecords() {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const result = await loadRecords();
+      setRecords(result.records);
+      if (result.unreadable) setLoadError('一部の記録を読み込めませんでした。');
+    } catch {
+      setLoadError('記録を読み込めませんでした。もう一度お試しください。');
+    } finally {
+      setLoading(false);
+    }
+  }
+  useEffect(() => { void reloadRecords(); }, []);
+  const cardsByLastMeeting = [...records.map(savedCard), ...sampleCards]
+    .sort((a, b) => b.lastMetOn.localeCompare(a.lastMetOn));
+  const closeRegistration = (record?: SavedRecord) => {
+    if (record) {
+      setRecords(current => [record, ...current.filter(item => item.id !== record.id)]);
+      setNotice('保存しました');
+    }
+    setRegistrationOpen(false);
+  };
 
   return (
     <SafeAreaProvider>
@@ -37,6 +69,16 @@ export default function App() {
         <StatusBar barStyle="dark-content" />
         <View style={styles.page}>
           <Text accessibilityRole="header" style={styles.title}>名刺一覧</Text>
+          {loading && <Text>読み込み中…</Text>}
+          {notice !== '' && <Text accessibilityLiveRegion="polite">{notice}</Text>}
+          {loadError !== '' && (
+            <View>
+              <Text accessibilityRole="alert">{loadError}</Text>
+              <Pressable accessibilityRole="button" disabled={loading} onPress={reloadRecords} style={styles.retry}>
+                <Text>再読み込み</Text>
+              </Pressable>
+            </View>
+          )}
           <FlatList
             data={cardsByLastMeeting}
             keyExtractor={(card) => String(card.id)}
@@ -46,7 +88,8 @@ export default function App() {
           <View style={styles.footer}>
             <Pressable
               accessibilityRole="button"
-              onPress={() => setRegistrationOpen(true)}
+              disabled={loading}
+              onPress={() => { setNotice(''); setRegistrationOpen(true); }}
               style={({ pressed }) => [styles.registerButton, pressed && styles.registerPressed]}
             >
               <Text style={styles.registerLabel}>＋ 登録</Text>
@@ -60,6 +103,7 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
+  retry: { minHeight: 44, justifyContent: 'center' },
   screen: {
     flex: 1,
     backgroundColor: '#f8f7f1',

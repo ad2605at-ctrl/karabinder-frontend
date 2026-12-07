@@ -6,8 +6,10 @@ import {
   useAudioRecorderState,
 } from 'expo-audio';
 import { useRef, useState } from 'react';
+import type { AudioClip } from './records';
 
-export function useConversationRecording(onDone: () => void) {
+export function useConversationRecording(onDone: (clips: AudioClip[]) => Promise<void>) {
+  const clips = useRef<AudioClip[]>([]);
   const [sessionOpen, setSessionOpen] = useState(false);
   const [stoppedDuration, setStoppedDuration] = useState<number | null>(null);
   const [message, setMessage] = useState('');
@@ -33,6 +35,8 @@ export function useConversationRecording(onDone: () => void) {
         // Both native recorders can reset the duration when stop() finishes.
         const duration = recorder.getStatus().durationMillis;
         await recorder.stop();
+        if (!recorder.uri) throw new Error('録音ファイルを取得できません。');
+        clips.current.push({ uri: recorder.uri, durationMillis: duration });
         setStoppedDuration(duration);
         setSessionOpen(false);
         await setAudioModeAsync({ allowsRecording: false });
@@ -48,13 +52,15 @@ export function useConversationRecording(onDone: () => void) {
         setStoppedDuration(null);
         setSessionOpen(true);
       }
-      if (action === 'done') onDone();
+      if (action === 'done') await onDone(clips.current);
     } catch {
       if (!recorder.isRecording) {
         setSessionOpen(false);
         await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
       }
-      setMessage(sessionOpen
+      setMessage(action === 'done'
+        ? '保存できませんでした。空き容量などを確認して、もう一度「完了」を押してください。'
+        : sessionOpen
         ? '録音の停止に失敗しました。状態を確認してもう一度お試しください。'
         : '録音を開始できませんでした。もう一度お試しください。');
     } finally {
