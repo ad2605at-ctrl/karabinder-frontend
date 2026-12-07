@@ -1,5 +1,7 @@
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { CameraView } from 'expo-camera';
+import { Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { useCardCamera } from './useCardCamera';
 import { useConversationRecording } from './useConversationRecording';
 
 function formatDuration(milliseconds: number) {
@@ -9,6 +11,9 @@ function formatDuration(milliseconds: number) {
 
 export function RegistrationScreen({ onDone }: { onDone: () => void }) {
   const recording = useConversationRecording(onDone);
+  const camera = useCardCamera();
+  const shutterDisabled = camera.phase !== 'ready' && camera.phase !== 'idle';
+  const cameraLabel = camera.live ? 'シャッター' : camera.photoUri ? '撮り直す' : '撮影';
   const stateLabel = recording.sessionOpen
     ? (recording.isRecording ? '録音中' : '録音待機中')
     : '録音停止';
@@ -29,10 +34,43 @@ export function RegistrationScreen({ onDone }: { onDone: () => void }) {
               </Pressable>
             </View>
             <View style={styles.preview}>
-              <View style={styles.cardFrame}>
-                <Text style={styles.previewLabel}>名刺のプレビュー</Text>
-              </View>
+              {camera.live ? (
+                <>
+                  <CameraView
+                    ref={camera.cameraRef}
+                    facing="back"
+                    mode="picture"
+                    mute
+                    style={StyleSheet.absoluteFill}
+                    onCameraReady={camera.onReady}
+                    onMountError={camera.handleMountError}
+                  />
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={camera.phase === 'capturing'}
+                    onPress={camera.cancel}
+                    style={styles.cancel}
+                  >
+                    <Text style={styles.cancelLabel}>キャンセル</Text>
+                  </Pressable>
+                </>
+              ) : camera.photoUri ? (
+                <Image
+                  accessible
+                  accessibilityLabel="撮影した名刺"
+                  source={{ uri: camera.photoUri }}
+                  resizeMode="contain"
+                  style={StyleSheet.absoluteFill}
+                />
+              ) : (
+                <View style={styles.cardFrame}>
+                  <Text style={styles.previewLabel}>名刺のプレビュー</Text>
+                </View>
+              )}
             </View>
+            {camera.message !== '' && (
+              <Text accessibilityRole="alert" style={styles.error}>{camera.message}</Text>
+            )}
             {recording.message !== '' && (
               <Text accessibilityRole="alert" style={styles.error}>{recording.message}</Text>
             )}
@@ -51,8 +89,16 @@ export function RegistrationScreen({ onDone }: { onDone: () => void }) {
               >
                 <Text style={styles.recordLabel}>{recording.sessionOpen ? '停止' : '録音'}</Text>
               </Pressable>
-              <Pressable accessibilityRole="button" accessibilityState={{ disabled: true }} disabled style={styles.mediaButton}>
-                <Text style={styles.mediaLabel}>撮影</Text>
+              <Pressable
+                accessibilityRole="button"
+                disabled={shutterDisabled || recording.busy}
+                onPress={camera.live ? camera.takePhoto : camera.openCamera}
+                style={({ pressed }) => [
+                  styles.mediaButton, styles.cameraButton,
+                  (pressed || shutterDisabled || recording.busy) && styles.dimmed,
+                ]}
+              >
+                <Text style={styles.mediaLabel}>{cameraLabel}</Text>
               </Pressable>
             </View>
           </View>
@@ -95,6 +141,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: '#e2e8e0',
     borderRadius: 12,
+    overflow: 'hidden',
   },
   cardFrame: {
     width: '80%',
@@ -107,6 +154,11 @@ const styles = StyleSheet.create({
     borderColor: '#87988c',
   },
   previewLabel: { fontSize: 15, color: '#496052' },
+  cancel: {
+    position: 'absolute', top: 12, right: 12, minHeight: 44, justifyContent: 'center',
+    paddingHorizontal: 14, borderRadius: 22, backgroundColor: '#172f28',
+  },
+  cancelLabel: { color: '#fff', fontSize: 15, fontWeight: '600' },
   controls: { flexDirection: 'row', justifyContent: 'center', gap: 16, paddingVertical: 16 },
   mediaButton: {
     flex: 1,
@@ -117,7 +169,8 @@ const styles = StyleSheet.create({
     borderRadius: 26,
     backgroundColor: '#e4e7df',
   },
-  mediaLabel: { fontSize: 17, fontWeight: '600', color: '#58645c' },
+  cameraButton: { borderWidth: 1, borderColor: '#205c4a' },
+  mediaLabel: { fontSize: 17, fontWeight: '600', color: '#205c4a' },
   recordButton: { backgroundColor: '#205c4a' },
   stopButton: { backgroundColor: '#94453d' },
   dimmed: { opacity: 0.7 },

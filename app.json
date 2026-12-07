@@ -9,6 +9,11 @@
         "microphonePermission": "名刺交換で話した内容を録音するためにマイクを使用します。",
         "enableBackgroundRecording": false,
         "enableBackgroundPlayback": false
+      }],
+      ["expo-camera", {
+        "cameraPermission": "交換した名刺を撮影するためにカメラを使用します。",
+        "recordAudioAndroid": false,
+        "barcodeScannerEnabled": false
       }]
     ]
   }
