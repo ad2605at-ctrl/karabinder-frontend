@@ -8,8 +8,10 @@ import {
 import { useRef, useState } from 'react';
 import type { AudioClip } from './records';
 
-export function useConversationRecording(onDone: (clips: AudioClip[]) => Promise<void>) {
-  const clips = useRef<AudioClip[]>([]);
+export function useConversationRecording(
+  onDone: (clips: AudioClip[], action: 'done' | 'draft') => Promise<void>, initialClips: AudioClip[] = [],
+) {
+  const clips = useRef<AudioClip[]>(initialClips);
   const [sessionOpen, setSessionOpen] = useState(false);
   const [stoppedDuration, setStoppedDuration] = useState<number | null>(null);
   const [message, setMessage] = useState('');
@@ -24,7 +26,7 @@ export function useConversationRecording(onDone: (clips: AudioClip[]) => Promise
   });
   const state = useAudioRecorderState(recorder);
 
-  async function handleAction(action: 'toggle' | 'done') {
+  async function handleAction(action: 'toggle' | 'done' | 'draft') {
     // The permission dialog and native start/stop calls can span several taps.
     if (locked.current) return;
     locked.current = true;
@@ -52,14 +54,14 @@ export function useConversationRecording(onDone: (clips: AudioClip[]) => Promise
         setStoppedDuration(null);
         setSessionOpen(true);
       }
-      if (action === 'done') await onDone(clips.current);
+      if (action !== 'toggle') await onDone(clips.current, action);
     } catch {
       if (!recorder.isRecording) {
         setSessionOpen(false);
         await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
       }
-      setMessage(action === 'done'
-        ? '保存できませんでした。空き容量などを確認して、もう一度「完了」を押してください。'
+      setMessage(action !== 'toggle'
+        ? '保存できませんでした。空き容量などを確認して、もう一度保存してください。'
         : sessionOpen
         ? '録音の停止に失敗しました。状態を確認してもう一度お試しください。'
         : '録音を開始できませんでした。もう一度お試しください。');
@@ -77,5 +79,6 @@ export function useConversationRecording(onDone: (clips: AudioClip[]) => Promise
     message,
     toggle: () => handleAction('toggle'),
     finish: () => handleAction('done'),
+    saveDraft: () => handleAction('draft'),
   };
 }

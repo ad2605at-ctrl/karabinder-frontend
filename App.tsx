@@ -4,12 +4,13 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
 import { sampleCards, type ContactCard } from './src/sampleCards';
-import { loadRecords, recordFileUri, type SavedRecord } from './src/records';
+import { loadRecords, savedMediaUri, type SavedRecord } from './src/records';
 
 function savedCard(record: SavedRecord): ContactCard {
   return {
     id: record.id, name: '氏名未登録', company: null, lastMetOn: record.lastMetOn,
-    thumbnail: record.photo ? { uri: recordFileUri(record.id, record.photo) } : undefined,
+    thumbnail: record.photo ? { uri: savedMediaUri(record, record.photo) } : undefined,
+    isDraft: record.status === 'draft',
     note: record.note,
   };
 }
@@ -27,6 +28,7 @@ function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) 
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
       <View style={styles.details}>
+        {card.isDraft && <Text style={styles.date}>下書き</Text>}
         <Text style={styles.date}>{day}</Text>
         <Text style={styles.name}>{card.name}</Text>
         <Text style={styles.company}>{company}</Text>
@@ -40,6 +42,7 @@ function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) 
 
 export default function App() {
   const [registrationOpen, setRegistrationOpen] = useState(false);
+  const [activeDraft, setActiveDraft] = useState<SavedRecord | undefined>();
   const [selectedCard, setSelectedCard] = useState<ContactCard | null>(null);
   const [records, setRecords] = useState<SavedRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -64,9 +67,10 @@ export default function App() {
   const closeRegistration = (record?: SavedRecord) => {
     if (record) {
       setRecords(current => [record, ...current.filter(item => item.id !== record.id)]);
-      setNotice('保存しました');
+      setNotice(record.status === 'draft' ? '下書きを保存しました' : '保存しました');
     }
     setRegistrationOpen(false);
+    setActiveDraft(undefined);
   };
 
   return (
@@ -88,7 +92,14 @@ export default function App() {
           <FlatList
             data={cardsByLastMeeting}
             keyExtractor={(card) => String(card.id)}
-            renderItem={({ item }) => <CardRow card={item} onPress={() => setSelectedCard(item)} />}
+            renderItem={({ item }) => <CardRow card={item} onPress={() => {
+              if (item.isDraft) {
+                setActiveDraft(records.find(record => record.id === item.id));
+                setRegistrationOpen(true);
+              } else {
+                setSelectedCard(item);
+              }
+            }} />}
             ListEmptyComponent={<Text style={styles.empty}>登録された名刺はまだありません</Text>}
           />
           <View style={styles.footer}>
@@ -103,7 +114,7 @@ export default function App() {
           </View>
         </View>
       </SafeAreaView>
-      {registrationOpen && <RegistrationScreen onDone={closeRegistration} />}
+      {registrationOpen && <RegistrationScreen draft={activeDraft} onDone={closeRegistration} />}
       {selectedCard && (
         <CardDetailScreen key={selectedCard.id} card={selectedCard} onBack={() => setSelectedCard(null)} />
       )}
