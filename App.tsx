@@ -8,7 +8,9 @@ import { loadRecords, savedMediaUri, type SavedRecord } from './src/records';
 
 function savedCard(record: SavedRecord): ContactCard {
   return {
-    id: record.id, name: '氏名未登録', company: null, lastMetOn: record.lastMetOn,
+    id: record.id, name: record.cardInfo?.name.trim() || '氏名未登録',
+    company: record.cardInfo?.company.trim() || null, lastMetOn: record.lastMetOn,
+    email: record.cardInfo?.email, phone: record.cardInfo?.phone, jobTitle: record.cardInfo?.job_title,
     thumbnail: record.photo ? { uri: savedMediaUri(record, record.photo) } : undefined,
     isDraft: record.status === 'draft',
     note: record.note,
