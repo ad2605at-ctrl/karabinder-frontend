@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { FlatList, Image, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { RegistrationScreen } from './src/RegistrationScreen';
+import { CardDetailScreen } from './src/CardDetailScreen';
 import { sampleCards, type ContactCard } from './src/sampleCards';
 import { loadRecords, recordFileUri, type SavedRecord } from './src/records';
 
@@ -12,14 +13,17 @@ function savedCard(record: SavedRecord): ContactCard {
   };
 }
 
-function CardRow({ card }: { card: ContactCard }) {
+function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) {
   const day = card.lastMetOn.replace(/-/g, '/');
   const company = card.company ?? '会社名未登録';
   return (
-    <View
+    <Pressable
       accessible
+      accessibilityRole="button"
       accessibilityLabel={`${card.name}、${company}、最後に会った日 ${day}`}
-      style={styles.row}
+      accessibilityHint="名刺の詳細を開きます"
+      onPress={onPress}
+      style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
       <View style={styles.details}>
         <Text style={styles.date}>{day}</Text>
@@ -29,12 +33,13 @@ function CardRow({ card }: { card: ContactCard }) {
       {card.thumbnail && (
         <Image accessible={false} source={card.thumbnail} resizeMode="contain" style={styles.thumbnail} />
       )}
-    </View>
+    </Pressable>
   );
 }
 
 export default function App() {
   const [registrationOpen, setRegistrationOpen] = useState(false);
+  const [selectedCard, setSelectedCard] = useState<ContactCard | null>(null);
   const [records, setRecords] = useState<SavedRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -82,7 +87,7 @@ export default function App() {
           <FlatList
             data={cardsByLastMeeting}
             keyExtractor={(card) => String(card.id)}
-            renderItem={({ item }) => <CardRow card={item} />}
+            renderItem={({ item }) => <CardRow card={item} onPress={() => setSelectedCard(item)} />}
             ListEmptyComponent={<Text style={styles.empty}>登録された名刺はまだありません</Text>}
           />
           <View style={styles.footer}>
@@ -98,6 +103,9 @@ export default function App() {
         </View>
       </SafeAreaView>
       {registrationOpen && <RegistrationScreen onDone={closeRegistration} />}
+      {selectedCard && (
+        <CardDetailScreen key={selectedCard.id} card={selectedCard} onBack={() => setSelectedCard(null)} />
+      )}
     </SafeAreaProvider>
   );
 }
@@ -132,6 +140,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderColor: '#bdc8be',
   },
+  rowPressed: { backgroundColor: '#e1e9e2' },
   details: {
     flex: 1,
     gap: 4,
