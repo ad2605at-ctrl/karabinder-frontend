@@ -12,6 +12,7 @@ global.IS_REACT_ACT_ENVIRONMENT = true;
 // records.test.cjs separately exercises the real persistence against temporary files.
 test('registration, drafts, candidates, participants, and OCR result editing', async () => {
   let saved = [], nextId = 0, starts = 0, stops = 0, failUpdate = false;
+  let confirmation, failDelete = false;
   const info = name => ({name,company:name+'の会社',job_title:'担当',email:name+'@example.com',phone:''});
   for (const name of ['B','C']) saved.push({
     version:1,id:name,capturedAt:'2026-12-01T00:00:00Z',lastMetOn:'2026-12-01',
@@ -31,6 +32,10 @@ test('registration, drafts, candidates, participants, and OCR result editing', a
     return record;
   }
   const store={
+    async deleteCard(id) {
+      if (failDelete) throw Error('disk unavailable');
+      saved = saved.filter(record => record.id !== id);
+    },
     loadRecords:async()=>({records:saved,unreadable:0}),
     savedMediaUri:(record,file)=>record.id+'/'+file,
     saveRecord:(...args)=>persist(undefined,...args),
@@ -42,6 +47,7 @@ test('registration, drafts, candidates, participants, and OCR result editing', a
     },
   };
   const native={
+    Alert: {alert: (title, message, buttons) => { confirmation = {title, message, buttons}; }},
     View:'View',Text:'Text',Pressable:'Pressable',Modal:'Modal',Image:'Image',
     StatusBar:'StatusBar',TextInput:'TextInput',ScrollView:'ScrollView',KeyboardAvoidingView:'KeyboardAvoidingView',
     Platform:{OS:'ios'},StyleSheet:{create:x=>x,absoluteFill:{},hairlineWidth:1},
@@ -122,6 +128,7 @@ test('registration, drafts, candidates, participants, and OCR result editing', a
     assert.equal(saved.filter(r=>r.id==='record-1').length,1);assert.equal(saved[0].status,undefined);
     assert.equal(saved[0].participantIds.join(','),'B');assert.equal(saved[0].audio.length,1);
     await row('B');assert(has('B'));assert(has('A・Bの会話'));
+    assert(!button('この名刺を削除')); // A guest cannot delete the owner's card.
     await press('参加者を変更');await participant('B');await participant('C');
     failUpdate=true;await press('参加者を保存');
     assert(has('参加者を保存できませんでした。もう一度お試しください。'));
@@ -131,7 +138,20 @@ test('registration, drafts, candidates, participants, and OCR result editing', a
     await press('＋ 登録');await press('名刺情報');await input('氏名','A');
     await press('この人物に追加');await press('メモ・その他');await input('会話のメモ','再会');
     await press('完了');assert.equal(saved[0].personId,'record-1');
-    await row('record-1');assert(has('名刺・会話の履歴'));await press('戻る');
+    await row('record-1');assert(has('名刺・会話の履歴'));
+    assert(has('再会'));
+    await press('この名刺を削除');
+    assert(confirmation.message.includes('Aの会社') || confirmation.message.includes('A'));
+    assert(confirmation.buttons.some(choice => choice.text === 'キャンセル' && choice.style === 'cancel'));
+    assert.equal(saved.length, 4);
+    await press('この名刺を削除');
+    const confirm = () => act(async () => confirmation.buttons.find(choice => choice.style === 'destructive').onPress());
+    failDelete = true; await confirm();
+    assert(has('名刺を削除できませんでした。もう一度お試しください。'));
+    failDelete = false; await press('この名刺を削除'); await confirm();
+    assert(has('名刺を削除しました')); assert.equal(saved.length, 3);
+    await row('record-1'); assert(has('A・Bの会話')); assert(!has('再会')); await press('戻る');
+    await row(1); assert(!button('この名刺を削除')); await press('戻る');
     await act(async()=>ui.unmount());
 
     // An injected reader is the future API boundary, not an actual OCR integration.

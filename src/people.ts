@@ -7,7 +7,7 @@ export function collectPeople(records: SavedRecord[]): Person[] {
   const people = new Map<string, Person>();
   const ordered = [...records].sort((a, b) => b.capturedAt.localeCompare(a.capturedAt));
   for (const record of ordered) {
-    if (record.status === 'draft') continue;
+    if (record.status === 'draft' || record.cardDeleted) continue;
     const id = record.personId ?? record.id;
     const person = people.get(id);
     if (person) person.records.push(record);
@@ -15,7 +15,10 @@ export function collectPeople(records: SavedRecord[]): Person[] {
   }
   for (const record of ordered) {
     if (record.status === 'draft') continue;
-    for (const id of record.participantIds ?? []) {
+    const participants = record.cardDeleted
+      ? [record.personId ?? record.id, ...record.participantIds ?? []]
+      : record.participantIds ?? [];
+    for (const id of participants) {
       const person = people.get(id);
       if (person && !person.records.some(item => item.id === record.id)) person.records.push(record);
     }

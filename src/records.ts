@@ -15,6 +15,7 @@ export type SavedRecord = {
   cardInfo?: CardInfo;
   personId?: string;
   participantIds?: string[];
+  cardDeleted?: true;
 };
 
 function validParticipants(ids: unknown): ids is string[] {
@@ -34,8 +35,12 @@ export function savedMediaUri(record: SavedRecord, name: string) {
 }
 
 async function readRecord(directory: Directory, id = directory.name): Promise<SavedRecord> {
-  const record = JSON.parse(await new File(directory, 'record.json').text()) as SavedRecord;
+  const conversation = new File(directory, 'conversation.json');
+  const detached = conversation.exists;
+  const metadata = detached ? conversation : new File(directory, 'record.json');
+  const record = JSON.parse(await metadata.text()) as SavedRecord;
   if (record.version !== 1 || record.id !== id ||
+      (detached ? record.cardDeleted !== true || record.photo !== null || record.cardInfo !== undefined : record.cardDeleted !== undefined) ||
       typeof record.capturedAt !== 'string' || typeof record.lastMetOn !== 'string' ||
       (record.photo !== null && record.photo !== 'photo.jpg') || !Array.isArray(record.audio) ||
       (record.note !== undefined && typeof record.note !== 'string') ||
@@ -51,7 +56,7 @@ async function readRecord(directory: Directory, id = directory.name): Promise<Sa
   }
   const files = record.audio.map(clip => clip.file);
   if (record.photo) files.push(record.photo);
-  if ((!files.length && !record.note?.trim() && !record.cardInfo?.name.trim()) || files.some(name => !new File(directory, name).exists)) {
+  if ((!files.length && !record.note?.trim() && !record.cardInfo?.name.trim() && !record.cardDeleted) || files.some(name => !new File(directory, name).exists)) {
     throw new Error('記録のファイルが見つかりません。');
   }
   const changes = new Directory(directory, 'participants');
@@ -65,6 +70,52 @@ async function readRecord(directory: Directory, id = directory.name): Promise<Sa
     }
   }
   return record;
+}
+
+function removeCardFiles(directory: Directory) {
+  for (const name of ['record.json', 'photo.jpg']) {
+    const file = new File(directory, name);
+    if (file.exists) file.delete();
+  }
+}
+
+// Rename first so a partial media cleanup can never expose a half-deleted record.
+async function removeDirectory(directory: Directory) {
+  const removed = new Directory(root(), '.removed-' + directory.name);
+  await directory.move(removed);
+  removed.delete();
+}
+
+export async function deleteCard(id: string) {
+  if (!/^[a-zA-Z0-9-]+$/.test(id) || id.toLowerCase() === 'drafts') throw new Error('記録IDが不正です。');
+  const directory = new Directory(root(), id);
+  if (!directory.exists) {
+    const removed = new Directory(root(), '.removed-' + id);
+    if (removed.exists) removed.delete();
+    return;
+  }
+  const record = await readRecord(directory);
+  // Completion shadows older draft revisions. Remove those before publishing deletion.
+  const drafts = new Directory(root(), 'drafts', id);
+  if (drafts.exists) drafts.delete();
+  if (!record.cardDeleted) {
+    let keepConversation = false;
+    const participants = record.participantIds ?? [];
+    if (participants.length) {
+      const { records, unreadable } = await loadRecords();
+      keepConversation = unreadable > 0 || records.some(other => !other.status && !other.cardDeleted &&
+        participants.includes(other.personId ?? other.id));
+    }
+    if (!keepConversation) {
+      await removeDirectory(directory);
+      return;
+    }
+    const conversation: SavedRecord = { ...record, cardInfo: undefined, photo: null, cardDeleted: true };
+    const pending = new File(directory, '.pending-conversation');
+    await pending.write(JSON.stringify(conversation));
+    await pending.move(new File(directory, 'conversation.json'));
+  }
+  removeCardFiles(directory);
 }
 
 // Metadata revisions share the original conversation ID and media files.
@@ -92,9 +143,29 @@ export async function loadRecords() {
   for (const entry of directory.list()) {
     if (!(entry instanceof Directory) || entry.name.startsWith('.pending-') || entry.name === 'drafts') continue;
     try {
-      records.push(await readRecord(entry));
+      if (entry.name.startsWith('.removed-')) {
+        entry.delete();
+        continue;
+      }
+      const record = await readRecord(entry);
+      records.push(record);
+      if (record.cardDeleted) removeCardFiles(entry);
     } catch {
       unreadable += 1;
+    }
+  }
+  // A retained conversation has no remaining readers after the last participant's
+  // last card is deleted. Only discard it when all completed records were readable.
+  const people = new Set(records.filter(record => !record.cardDeleted).map(record => record.personId ?? record.id));
+  if (!unreadable) {
+    for (const record of records.filter(record => record.cardDeleted)) {
+      if ([record.personId ?? record.id, ...record.participantIds ?? []].some(id => people.has(id))) continue;
+      try {
+        await removeDirectory(new Directory(directory, record.id));
+        records.splice(records.indexOf(record), 1);
+      } catch {
+        unreadable += 1;
+      }
     }
   }
   const drafts = new Directory(directory, 'drafts');

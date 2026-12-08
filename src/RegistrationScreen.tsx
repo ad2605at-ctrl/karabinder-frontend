@@ -31,9 +31,11 @@ export function RegistrationScreen({ onDone, draft, readCard, people = [] }: {
   const [infoOpen, setInfoOpen] = useState(false);
   const [cardInfo, setCardInfo] = useState(draft?.cardInfo ?? emptyCardInfo);
   const [reading, setReading] = useState(false);
-  const [personId, setPersonId] = useState(draft?.personId);
+  const [personId, setPersonId] = useState(people.find(person => person.id === draft?.personId)?.id);
   const [participantsOpen, setParticipantsOpen] = useState(false);
-  const [participantIds, setParticipantIds] = useState(draft?.participantIds ?? []);
+  const [participantIds, setParticipantIds] = useState(
+    draft?.participantIds?.filter(id => people.some(person => person.id === id)) ?? []
+  );
   async function save(clips: AudioClip[], action: 'done' | 'draft') {
     if (!camera.photoUri && clips.length === 0 && !note.trim() && !cardInfo.name.trim()) {
       onDone();
