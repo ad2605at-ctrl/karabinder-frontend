@@ -1,4 +1,5 @@
 import { Directory, File, Paths } from 'expo-file-system';
+import { isCardInfo, type CardInfo } from './cardInfo';
 
 export type AudioClip = { uri: string; durationMillis: number };
 export type SavedRecord = {
@@ -11,6 +12,7 @@ export type SavedRecord = {
   note?: string;
   status?: 'draft';
   storageKey?: string;
+  cardInfo?: CardInfo;
 };
 
 function root() {
@@ -30,7 +32,8 @@ async function readRecord(directory: Directory, id = directory.name): Promise<Sa
   if (record.version !== 1 || record.id !== id ||
       typeof record.capturedAt !== 'string' || typeof record.lastMetOn !== 'string' ||
       (record.photo !== null && record.photo !== 'photo.jpg') || !Array.isArray(record.audio) ||
-      (record.note !== undefined && typeof record.note !== 'string')) {
+      (record.note !== undefined && typeof record.note !== 'string') ||
+      (record.cardInfo !== undefined && !isCardInfo(record.cardInfo))) {
     throw new Error('記録の形式を読み取れません。');
   }
   for (const clip of record.audio) {
@@ -40,7 +43,7 @@ async function readRecord(directory: Directory, id = directory.name): Promise<Sa
   }
   const files = record.audio.map(clip => clip.file);
   if (record.photo) files.push(record.photo);
-  if ((!files.length && !record.note?.trim()) || files.some(name => !new File(directory, name).exists)) {
+  if ((!files.length && !record.note?.trim() && !record.cardInfo?.name.trim()) || files.some(name => !new File(directory, name).exists)) {
     throw new Error('記録のファイルが見つかりません。');
   }
   return record;
@@ -80,14 +83,14 @@ export async function loadRecords() {
 }
 
 export async function saveRecord(
-  id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note = '',
+  id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note = '', cardInfo?: CardInfo,
 ): Promise<SavedRecord> {
-  return writeRecord(root(), id, id, capturedAt, photoUri, audio, note);
+  return writeRecord(root(), id, id, capturedAt, photoUri, audio, note, cardInfo);
 }
 
 let lastRevision = 0;
 export async function saveDraft(
-  id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note: string,
+  id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note: string, cardInfo?: CardInfo,
 ): Promise<SavedRecord> {
   if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('記録IDが不正です。');
   const directory = new Directory(root(), 'drafts', id);
@@ -95,15 +98,15 @@ export async function saveDraft(
     ? directory.list().filter(item => /^\d+$/.test(item.name)).map(item => Number(item.name)) : [];
   lastRevision = Math.max(Date.now(), lastRevision + 1, ...previous.map(value => value + 1));
   const revision = String(lastRevision);
-  const record = await writeRecord(directory, revision, id, capturedAt, photoUri, audio, note);
+  const record = await writeRecord(directory, revision, id, capturedAt, photoUri, audio, note, cardInfo);
   return { ...record, status: 'draft', storageKey: 'drafts/' + id + '/' + revision };
 }
 
 async function writeRecord(
   directory: Directory, key: string, id: string, capturedAt: Date,
-  photoUri: string | null, audio: AudioClip[], note: string,
+  photoUri: string | null, audio: AudioClip[], note: string, cardInfo?: CardInfo,
 ): Promise<SavedRecord> {
-  if (!/^[a-zA-Z0-9-]+$/.test(id) || (!photoUri && audio.length === 0 && !note.trim())) {
+  if (!/^[a-zA-Z0-9-]+$/.test(id) || (!photoUri && audio.length === 0 && !note.trim() && !cardInfo?.name.trim())) {
     throw new Error('保存する写真または音声が必要です。');
   }
   directory.create({ intermediates: true, idempotent: true });
@@ -114,7 +117,7 @@ async function writeRecord(
   if (pending.exists) pending.delete();
   pending.create();
   const record: SavedRecord = {
-    version: 1, id, capturedAt: capturedAt.toISOString(), note,
+    version: 1, id, capturedAt: capturedAt.toISOString(), note, cardInfo,
     lastMetOn: [
       capturedAt.getFullYear(), String(capturedAt.getMonth() + 1).padStart(2, '0'),
       String(capturedAt.getDate()).padStart(2, '0'),

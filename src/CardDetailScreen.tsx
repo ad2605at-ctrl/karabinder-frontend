@@ -27,6 +27,7 @@ export function CardDetailScreen({ card, onBack }: { card: ContactCard; onBack: 
               <Text style={styles.secondary}>会った日　{card.lastMetOn.replace(/-/g, '/')}</Text>
               <Text selectable style={styles.name}>{card.name.trim() || '氏名未登録'}</Text>
               <Text selectable style={styles.company}>{card.company?.trim() || '会社名未登録'}</Text>
+              {!!card.jobTitle && <Text selectable style={styles.company}>{card.jobTitle}</Text>}
               <View style={styles.summary}>
                 <Text accessibilityRole="header" style={styles.sectionTitle}>会話の要約</Text>
                 <Text selectable style={styles.body}>

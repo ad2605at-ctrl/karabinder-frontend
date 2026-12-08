@@ -6,14 +6,16 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useCardCamera } from './useCardCamera';
 import { useConversationRecording } from './useConversationRecording';
 import { saveDraft, saveRecord, savedMediaUri, type AudioClip, type SavedRecord } from './records';
+import { emptyCardInfo, type CardReader } from './cardInfo';
+import { CardInfoEditor } from './CardInfoEditor';
 
 function formatDuration(milliseconds: number) {
   const seconds = Math.floor(milliseconds / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-export function RegistrationScreen({ onDone, draft }: {
-  onDone: (record?: SavedRecord) => void; draft?: SavedRecord;
+export function RegistrationScreen({ onDone, draft, readCard }: {
+  onDone: (record?: SavedRecord) => void; draft?: SavedRecord; readCard?: CardReader;
 }) {
   const registration = useRef<{ id: string; date: Date } | null>(null);
   if (!registration.current) registration.current = {
@@ -22,20 +24,23 @@ export function RegistrationScreen({ onDone, draft }: {
   const camera = useCardCamera(draft?.photo ? savedMediaUri(draft, draft.photo) : null);
   const [note, setNote] = useState(draft?.note ?? '');
   const [memoOpen, setMemoOpen] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [cardInfo, setCardInfo] = useState(draft?.cardInfo ?? emptyCardInfo);
+  const [reading, setReading] = useState(false);
   async function save(clips: AudioClip[], action: 'done' | 'draft') {
-    if (!camera.photoUri && clips.length === 0 && !note.trim()) {
+    if (!camera.photoUri && clips.length === 0 && !note.trim() && !cardInfo.name.trim()) {
       onDone();
       return;
     }
     const { id, date } = registration.current!;
     const persist = action === 'draft' ? saveDraft : saveRecord;
-    const record = await persist(id, date, camera.photoUri, clips, note);
+    const record = await persist(id, date, camera.photoUri, clips, note, cardInfo);
     onDone(record);
   }
   const recording = useConversationRecording(save, draft?.audio.map(clip => ({
     uri: savedMediaUri(draft, clip.file), durationMillis: clip.durationMillis,
   })));
-  const cameraBusy = camera.phase === 'requesting' || camera.phase === 'capturing';
+  const cameraBusy = camera.phase === 'requesting' || camera.phase === 'capturing' || reading;
   const finish = () => {
     if (!cameraBusy) void recording.finish();
   };
@@ -60,7 +65,10 @@ export function RegistrationScreen({ onDone, draft }: {
                 <Text style={styles.doneLabel}>{recording.busy ? '処理中…' : '完了'}</Text>
               </Pressable>
             </View>
-            {memoOpen ? (
+            {infoOpen ? (
+              <CardInfoEditor value={cardInfo} onChange={setCardInfo} photoUri={camera.photoUri}
+                readCard={readCard} onBusy={setReading} disabled={recording.busy} />
+            ) : memoOpen ? (
               <TextInput
                 accessibilityLabel="会話のメモ"
                 placeholder="話した内容を入力"
@@ -107,8 +115,12 @@ export function RegistrationScreen({ onDone, draft }: {
               )}
             </View>}
             <Pressable accessibilityRole="button" disabled={recording.busy || cameraBusy}
-              onPress={() => { camera.cancel(); setMemoOpen(open => !open); }} style={styles.more}>
+              onPress={() => { camera.cancel(); setInfoOpen(false); setMemoOpen(open => !open); }} style={styles.more}>
               <Text style={styles.mediaLabel}>{memoOpen ? '撮影画面に戻る' : 'メモ・その他'}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" disabled={recording.busy || cameraBusy}
+              onPress={() => { camera.cancel(); setMemoOpen(false); setInfoOpen(open => !open); }} style={styles.more}>
+              <Text style={styles.mediaLabel}>{infoOpen ? '名刺情報を確認して戻る' : '名刺情報'}</Text>
             </Pressable>
             <Pressable accessibilityRole="button" disabled={recording.busy || cameraBusy}
               onPress={recording.saveDraft} style={styles.more}>
@@ -138,7 +150,7 @@ export function RegistrationScreen({ onDone, draft }: {
               </Pressable>
               <Pressable
                 accessibilityRole="button"
-                disabled={shutterDisabled || recording.busy || memoOpen}
+                disabled={shutterDisabled || recording.busy || memoOpen || infoOpen}
                 onPress={camera.live ? camera.takePhoto : camera.openCamera}
                 style={({ pressed }) => [
                   styles.mediaButton, styles.cameraButton,

@@ -12,6 +12,7 @@ export type ContactCard = {
   isDraft?: boolean;
   email?: string | null;
   phone?: string | null;
+  jobTitle?: string;
   isSample?: boolean;
 };
 
