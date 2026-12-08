@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { isCardInfo, type CardInfo, type CardReader } from './cardInfo';
 
@@ -8,9 +8,10 @@ const fields: { key: keyof CardInfo; label: string }[] = [
   { key: 'phone', label: '電話番号' },
 ];
 
-export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, onBusy }: {
+export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, onBusy, children }: {
   value: CardInfo; onChange: (value: CardInfo) => void; photoUri: string | null;
   readCard?: CardReader; disabled: boolean; onBusy: (busy: boolean) => void;
+  children?: ReactNode;
 }) {
   const [message, setMessage] = useState('');
   const [reading, setReading] = useState(false);
@@ -58,6 +59,7 @@ export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, 
             style={styles.input} />
         </View>
       ))}
+      {children}
     </ScrollView>
   );
 }

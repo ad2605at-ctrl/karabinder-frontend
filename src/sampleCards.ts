@@ -10,6 +10,7 @@ export type ContactCard = {
   summary?: string | null;
   note?: string;
   isDraft?: boolean;
+  history?: ContactCard[];
   email?: string | null;
   phone?: string | null;
   jobTitle?: string;

@@ -3,7 +3,9 @@ import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'rea
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import type { ContactCard } from './sampleCards';
 
-export function CardDetailScreen({ card, onBack }: { card: ContactCard; onBack: () => void }) {
+export function CardDetailScreen({ card: personCard, onBack }: { card: ContactCard; onBack: () => void }) {
+  const [selected, setSelected] = useState<ContactCard | null>(null);
+  const card = selected ?? personCard.history?.[0] ?? personCard;
   const [photoOpen, setPhotoOpen] = useState(false);
   const [contactsOpen, setContactsOpen] = useState(false);
   const [photoFailed, setPhotoFailed] = useState(false);
@@ -38,6 +40,19 @@ export function CardDetailScreen({ card, onBack }: { card: ContactCard; onBack: 
                 <View style={styles.summary}>
                   <Text accessibilityRole="header" style={styles.sectionTitle}>自分のメモ</Text>
                   <Text selectable style={styles.body}>{card.note}</Text>
+                </View>
+              )}
+              {!!personCard.history && personCard.history.length > 1 && (
+                <View style={styles.summary}>
+                  <Text accessibilityRole="header" style={styles.sectionTitle}>名刺・会話の履歴</Text>
+                  {personCard.history.map((item, index) => (
+                    <Pressable key={item.id} accessibilityRole="button"
+                      accessibilityState={{selected:card.id === item.id}}
+                      onPress={() => { setSelected(item); setPhotoOpen(false); setContactsOpen(false); setPhotoFailed(false); }}
+                      style={styles.sectionButton}>
+                      <Text>{item.lastMetOn.replace(/-/g, '/')}　{item.company || '会社名未登録'}　記録 {personCard.history!.length - index}</Text>
+                    </Pressable>
+                  ))}
                 </View>
               )}
               <Pressable

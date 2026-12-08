@@ -8,14 +8,17 @@ import { useConversationRecording } from './useConversationRecording';
 import { saveDraft, saveRecord, savedMediaUri, type AudioClip, type SavedRecord } from './records';
 import { emptyCardInfo, type CardReader } from './cardInfo';
 import { CardInfoEditor } from './CardInfoEditor';
+import { PersonCandidates } from './PersonCandidates';
+import type { Person } from './people';
 
 function formatDuration(milliseconds: number) {
   const seconds = Math.floor(milliseconds / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-export function RegistrationScreen({ onDone, draft, readCard }: {
+export function RegistrationScreen({ onDone, draft, readCard, people = [] }: {
   onDone: (record?: SavedRecord) => void; draft?: SavedRecord; readCard?: CardReader;
+  people?: Person[];
 }) {
   const registration = useRef<{ id: string; date: Date } | null>(null);
   if (!registration.current) registration.current = {
@@ -27,6 +30,7 @@ export function RegistrationScreen({ onDone, draft, readCard }: {
   const [infoOpen, setInfoOpen] = useState(false);
   const [cardInfo, setCardInfo] = useState(draft?.cardInfo ?? emptyCardInfo);
   const [reading, setReading] = useState(false);
+  const [personId, setPersonId] = useState(draft?.personId);
   async function save(clips: AudioClip[], action: 'done' | 'draft') {
     if (!camera.photoUri && clips.length === 0 && !note.trim() && !cardInfo.name.trim()) {
       onDone();
@@ -34,7 +38,7 @@ export function RegistrationScreen({ onDone, draft, readCard }: {
     }
     const { id, date } = registration.current!;
     const persist = action === 'draft' ? saveDraft : saveRecord;
-    const record = await persist(id, date, camera.photoUri, clips, note, cardInfo);
+    const record = await persist(id, date, camera.photoUri, clips, note, cardInfo, personId);
     onDone(record);
   }
   const recording = useConversationRecording(save, draft?.audio.map(clip => ({
@@ -67,7 +71,10 @@ export function RegistrationScreen({ onDone, draft, readCard }: {
             </View>
             {infoOpen ? (
               <CardInfoEditor value={cardInfo} onChange={setCardInfo} photoUri={camera.photoUri}
-                readCard={readCard} onBusy={setReading} disabled={recording.busy} />
+                readCard={readCard} onBusy={setReading} disabled={recording.busy}>
+                <PersonCandidates info={cardInfo} people={people} selectedId={personId}
+                  onSelect={setPersonId} disabled={recording.busy || reading} />
+              </CardInfoEditor>
             ) : memoOpen ? (
               <TextInput
                 accessibilityLabel="会話のメモ"

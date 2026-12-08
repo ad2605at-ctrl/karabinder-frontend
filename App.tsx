@@ -5,6 +5,7 @@ import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
 import { sampleCards, type ContactCard } from './src/sampleCards';
 import { loadRecords, savedMediaUri, type SavedRecord } from './src/records';
+import { collectPeople } from './src/people';
 
 function savedCard(record: SavedRecord): ContactCard {
   return {
@@ -64,7 +65,11 @@ export default function App() {
     }
   }
   useEffect(() => { void reloadRecords(); }, []);
-  const cardsByLastMeeting = [...records.map(savedCard), ...sampleCards]
+  const people = collectPeople(records);
+  const personCards = people.map(person => ({
+    ...savedCard(person.records[0]), id: person.id, history: person.records.map(savedCard),
+  }));
+  const cardsByLastMeeting = [...personCards, ...records.filter(record => record.status === 'draft').map(savedCard), ...sampleCards]
     .sort((a, b) => b.lastMetOn.localeCompare(a.lastMetOn));
   const closeRegistration = (record?: SavedRecord) => {
     if (record) {
@@ -116,7 +121,7 @@ export default function App() {
           </View>
         </View>
       </SafeAreaView>
-      {registrationOpen && <RegistrationScreen draft={activeDraft} onDone={closeRegistration} />}
+      {registrationOpen && <RegistrationScreen draft={activeDraft} people={people} onDone={closeRegistration} />}
       {selectedCard && (
         <CardDetailScreen key={selectedCard.id} card={selectedCard} onBack={() => setSelectedCard(null)} />
       )}
