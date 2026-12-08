@@ -57,6 +57,12 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+test('memo-only survives reload and whitespace-only is rejected', async t => {
+  const { store, load } = setup(t);
+  await store.saveRecord('memo', date, null, [], '話した内容\n資料を送る');
+  assert.equal((await load().loadRecords()).records[0].note, '話した内容\n資料を送る');
+  await assert.rejects(store.saveRecord('blank', date, null, [], '  '));
+});
 test('media survives source removal and store reload; retry keeps one record', async t => {
   const { store, load, photo, clips } = setup(t);
   const record = await store.saveRecord('one', date, photo, clips);

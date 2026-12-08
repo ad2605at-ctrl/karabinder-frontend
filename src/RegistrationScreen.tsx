@@ -1,7 +1,7 @@
 import { CameraView } from 'expo-camera';
 import { randomUUID } from 'expo-crypto';
-import { useRef } from 'react';
-import { Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useRef, useState } from 'react';
+import { Image, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useCardCamera } from './useCardCamera';
 import { useConversationRecording } from './useConversationRecording';
@@ -16,13 +16,15 @@ export function RegistrationScreen({ onDone }: { onDone: (record?: SavedRecord) 
   const registration = useRef<{ id: string; date: Date } | null>(null);
   if (!registration.current) registration.current = { id: randomUUID(), date: new Date() };
   const camera = useCardCamera();
+  const [note, setNote] = useState('');
+  const [memoOpen, setMemoOpen] = useState(false);
   async function save(clips: AudioClip[]) {
-    if (!camera.photoUri && clips.length === 0) {
+    if (!camera.photoUri && clips.length === 0 && !note.trim()) {
       onDone();
       return;
     }
     const { id, date } = registration.current!;
-    const record = await saveRecord(id, date, camera.photoUri, clips);
+    const record = await saveRecord(id, date, camera.photoUri, clips, note);
     onDone(record);
   }
   const recording = useConversationRecording(save);
@@ -39,7 +41,7 @@ export function RegistrationScreen({ onDone }: { onDone: (record?: SavedRecord) 
     <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={finish}>
       <SafeAreaProvider>
         <SafeAreaView style={styles.screen}>
-          <View style={styles.page}>
+          <KeyboardAvoidingView style={styles.page} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
             <View style={styles.header}>
               <Text accessibilityRole="header" style={styles.title}>新規登録</Text>
               <Pressable
@@ -51,7 +53,18 @@ export function RegistrationScreen({ onDone }: { onDone: (record?: SavedRecord) 
                 <Text style={styles.doneLabel}>{recording.busy ? '処理中…' : '完了'}</Text>
               </Pressable>
             </View>
-            <View style={styles.preview}>
+            {memoOpen ? (
+              <TextInput
+                accessibilityLabel="会話のメモ"
+                placeholder="話した内容を入力"
+                multiline
+                textAlignVertical="top"
+                value={note}
+                editable={!recording.busy}
+                onChangeText={setNote}
+                style={styles.memo}
+              />
+            ) : <View style={styles.preview}>
               {camera.live ? (
                 <>
                   <CameraView
@@ -85,7 +98,11 @@ export function RegistrationScreen({ onDone }: { onDone: (record?: SavedRecord) 
                   <Text style={styles.previewLabel}>名刺のプレビュー</Text>
                 </View>
               )}
-            </View>
+            </View>}
+            <Pressable accessibilityRole="button" disabled={recording.busy || cameraBusy}
+              onPress={() => { camera.cancel(); setMemoOpen(open => !open); }} style={styles.more}>
+              <Text style={styles.mediaLabel}>{memoOpen ? '撮影画面に戻る' : 'メモ・その他'}</Text>
+            </Pressable>
             {camera.message !== '' && (
               <Text accessibilityRole="alert" style={styles.error}>{camera.message}</Text>
             )}
@@ -109,7 +126,7 @@ export function RegistrationScreen({ onDone }: { onDone: (record?: SavedRecord) 
               </Pressable>
               <Pressable
                 accessibilityRole="button"
-                disabled={shutterDisabled || recording.busy}
+                disabled={shutterDisabled || recording.busy || memoOpen}
                 onPress={camera.live ? camera.takePhoto : camera.openCamera}
                 style={({ pressed }) => [
                   styles.mediaButton, styles.cameraButton,
@@ -119,7 +136,7 @@ export function RegistrationScreen({ onDone }: { onDone: (record?: SavedRecord) 
                 <Text style={styles.mediaLabel}>{cameraLabel}</Text>
               </Pressable>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </SafeAreaView>
       </SafeAreaProvider>
     </Modal>
@@ -127,6 +144,8 @@ export function RegistrationScreen({ onDone }: { onDone: (record?: SavedRecord) 
 }
 
 const styles = StyleSheet.create({
+  memo: { flex: 1, fontSize: 17, padding: 16, borderWidth: 1, borderColor: '#87988c', borderRadius: 12 },
+  more: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   screen: { flex: 1, backgroundColor: '#f8f7f1' },
   page: {
     flex: 1,

@@ -33,6 +33,12 @@ export function CardDetailScreen({ card, onBack }: { card: ContactCard; onBack: 
                   {card.summary?.trim() || '要約はまだ生成されていません。'}
                 </Text>
               </View>
+              {!!card.note && (
+                <View style={styles.summary}>
+                  <Text accessibilityRole="header" style={styles.sectionTitle}>自分のメモ</Text>
+                  <Text selectable style={styles.body}>{card.note}</Text>
+                </View>
+              )}
               <Pressable
                 accessibilityRole="button"
                 accessibilityState={{ expanded: photoOpen }}
