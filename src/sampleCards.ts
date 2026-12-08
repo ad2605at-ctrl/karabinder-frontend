@@ -9,6 +9,7 @@ export type ContactCard = {
   thumbnail?: ImageSourcePropType;
   summary?: string | null;
   note?: string;
+  isDraft?: boolean;
   email?: string | null;
   phone?: string | null;
   isSample?: boolean;

@@ -5,29 +5,36 @@ import { Image, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Te
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useCardCamera } from './useCardCamera';
 import { useConversationRecording } from './useConversationRecording';
-import { saveRecord, type AudioClip, type SavedRecord } from './records';
+import { saveDraft, saveRecord, savedMediaUri, type AudioClip, type SavedRecord } from './records';
 
 function formatDuration(milliseconds: number) {
   const seconds = Math.floor(milliseconds / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-export function RegistrationScreen({ onDone }: { onDone: (record?: SavedRecord) => void }) {
+export function RegistrationScreen({ onDone, draft }: {
+  onDone: (record?: SavedRecord) => void; draft?: SavedRecord;
+}) {
   const registration = useRef<{ id: string; date: Date } | null>(null);
-  if (!registration.current) registration.current = { id: randomUUID(), date: new Date() };
-  const camera = useCardCamera();
-  const [note, setNote] = useState('');
+  if (!registration.current) registration.current = {
+    id: draft?.id ?? randomUUID(), date: draft ? new Date(draft.capturedAt) : new Date(),
+  };
+  const camera = useCardCamera(draft?.photo ? savedMediaUri(draft, draft.photo) : null);
+  const [note, setNote] = useState(draft?.note ?? '');
   const [memoOpen, setMemoOpen] = useState(false);
-  async function save(clips: AudioClip[]) {
+  async function save(clips: AudioClip[], action: 'done' | 'draft') {
     if (!camera.photoUri && clips.length === 0 && !note.trim()) {
       onDone();
       return;
     }
     const { id, date } = registration.current!;
-    const record = await saveRecord(id, date, camera.photoUri, clips, note);
+    const persist = action === 'draft' ? saveDraft : saveRecord;
+    const record = await persist(id, date, camera.photoUri, clips, note);
     onDone(record);
   }
-  const recording = useConversationRecording(save);
+  const recording = useConversationRecording(save, draft?.audio.map(clip => ({
+    uri: savedMediaUri(draft, clip.file), durationMillis: clip.durationMillis,
+  })));
   const cameraBusy = camera.phase === 'requesting' || camera.phase === 'capturing';
   const finish = () => {
     if (!cameraBusy) void recording.finish();
@@ -43,7 +50,7 @@ export function RegistrationScreen({ onDone }: { onDone: (record?: SavedRecord) 
         <SafeAreaView style={styles.screen}>
           <KeyboardAvoidingView style={styles.page} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
             <View style={styles.header}>
-              <Text accessibilityRole="header" style={styles.title}>新規登録</Text>
+              <Text accessibilityRole="header" style={styles.title}>{draft ? '下書きを再開' : '新規登録'}</Text>
               <Pressable
                 accessibilityRole="button"
                 disabled={recording.busy || cameraBusy}
@@ -103,6 +110,11 @@ export function RegistrationScreen({ onDone }: { onDone: (record?: SavedRecord) 
               onPress={() => { camera.cancel(); setMemoOpen(open => !open); }} style={styles.more}>
               <Text style={styles.mediaLabel}>{memoOpen ? '撮影画面に戻る' : 'メモ・その他'}</Text>
             </Pressable>
+            <Pressable accessibilityRole="button" disabled={recording.busy || cameraBusy}
+              onPress={recording.saveDraft} style={styles.more}>
+              <Text style={styles.mediaLabel}>下書き保存して戻る</Text>
+            </Pressable>
+            {!!draft?.audio.length && <Text style={styles.previewLabel}>保存済みの録音 {draft.audio.length}件</Text>}
             {camera.message !== '' && (
               <Text accessibilityRole="alert" style={styles.error}>{camera.message}</Text>
             )}

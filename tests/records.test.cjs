@@ -57,6 +57,26 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+test('draft reload, failed update, retry and completion preserve one logical record', async t => {
+  const { store, load, photo, clips, fail } = setup(t);
+  const first = await store.saveDraft('draft', date, photo, clips, '下書き');
+  const loaded = (await load().loadRecords()).records[0];
+  assert.equal(loaded.status, 'draft');
+  assert.equal(loaded.note, '下書き');
+  const photoUri = store.savedMediaUri(first, first.photo);
+  const audio = first.audio.map(c => ({uri:store.savedMediaUri(first,c.file),durationMillis:c.durationMillis}));
+  fail('move');
+  await assert.rejects(store.saveDraft('draft', date, photoUri, audio, '変更'));
+  assert.equal((await store.loadRecords()).records[0].note, '下書き');
+  fail('');
+  await store.saveDraft('draft', date, photoUri, audio, '変更');
+  assert.equal((await store.loadRecords()).records.length, 1);
+  await store.saveRecord('draft', date, photoUri, audio, '完了');
+  const done = (await load().loadRecords()).records;
+  assert.equal(done.length, 1);
+  assert.equal(done[0].status, undefined);
+  assert.equal(done[0].note, '完了');
+});
 test('memo-only survives reload and whitespace-only is rejected', async t => {
   const { store, load } = setup(t);
   await store.saveRecord('memo', date, null, [], '話した内容\n資料を送る');
