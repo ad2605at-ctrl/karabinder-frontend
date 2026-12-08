@@ -60,6 +60,32 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+function peopleModule() {
+  const output = {};
+  const source = fs.readFileSync(path.join(__dirname, '../src/people.ts'), 'utf8');
+  vm.runInNewContext(ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,
+    {exports:output,require:()=>({emptyCardInfo:{name:'',company:'',job_title:'',email:'',phone:''}})});
+  return output;
+}
+test('explicit same-person selection preserves histories and keeps namesakes separate', async t => {
+  const {store,load} = setup(t);
+  const {collectPeople,findCandidates} = peopleModule();
+  const info = {name:'山田 太郎',company:'会社A',job_title:'担当',email:'a@example.com',phone:''};
+  await store.saveRecord('first',date,null,[],'初回',info);
+  await store.saveRecord('namesake',date,null,[],'別人',{...info,company:'会社B',email:'b@example.com'});
+  await store.saveDraft('second',date,null,[],'再会',{...info,company:'新会社'},'first');
+  assert.equal((await load().loadRecords()).records.find(r=>r.id==='second').personId,'first');
+  await store.saveRecord('second',new Date(date.getTime()+1000),null,[],'再会',{...info,company:'新会社'},'first');
+  const people = collectPeople((await load().loadRecords()).records);
+  assert.equal(people.length,2);
+  assert.equal(findCandidates({...info,name:'山田太郎'},people).length,2);
+  const person = people.find(p=>p.id==='first');
+  assert.equal(person.info.company,'新会社');
+  assert.equal(person.records.length,2);
+  assert.equal(person.records[1].note,'初回');
+  assert.equal(person.records[1].cardInfo.company,'会社A');
+  await assert.rejects(store.saveRecord('invalid',date,null,[],'memo',info,'../bad'));
+});
 test('corrected card information is preserved through draft and completion', async t => {
   const {store,load} = setup(t);
   const info = {name:'訂正した氏名',company:'会社',job_title:'役職',email:'test@example.com',phone:'000'};

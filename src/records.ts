@@ -13,6 +13,7 @@ export type SavedRecord = {
   status?: 'draft';
   storageKey?: string;
   cardInfo?: CardInfo;
+  personId?: string;
 };
 
 function root() {
@@ -33,7 +34,8 @@ async function readRecord(directory: Directory, id = directory.name): Promise<Sa
       typeof record.capturedAt !== 'string' || typeof record.lastMetOn !== 'string' ||
       (record.photo !== null && record.photo !== 'photo.jpg') || !Array.isArray(record.audio) ||
       (record.note !== undefined && typeof record.note !== 'string') ||
-      (record.cardInfo !== undefined && !isCardInfo(record.cardInfo))) {
+      (record.cardInfo !== undefined && !isCardInfo(record.cardInfo)) ||
+      (record.personId !== undefined && !/^[a-zA-Z0-9-]+$/.test(record.personId))) {
     throw new Error('記録の形式を読み取れません。');
   }
   for (const clip of record.audio) {
@@ -83,14 +85,14 @@ export async function loadRecords() {
 }
 
 export async function saveRecord(
-  id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note = '', cardInfo?: CardInfo,
+  id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note = '', cardInfo?: CardInfo, personId?: string,
 ): Promise<SavedRecord> {
-  return writeRecord(root(), id, id, capturedAt, photoUri, audio, note, cardInfo);
+  return writeRecord(root(), id, id, capturedAt, photoUri, audio, note, cardInfo, personId);
 }
 
 let lastRevision = 0;
 export async function saveDraft(
-  id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note: string, cardInfo?: CardInfo,
+  id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note: string, cardInfo?: CardInfo, personId?: string,
 ): Promise<SavedRecord> {
   if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('記録IDが不正です。');
   const directory = new Directory(root(), 'drafts', id);
@@ -98,14 +100,15 @@ export async function saveDraft(
     ? directory.list().filter(item => /^\d+$/.test(item.name)).map(item => Number(item.name)) : [];
   lastRevision = Math.max(Date.now(), lastRevision + 1, ...previous.map(value => value + 1));
   const revision = String(lastRevision);
-  const record = await writeRecord(directory, revision, id, capturedAt, photoUri, audio, note, cardInfo);
+  const record = await writeRecord(directory, revision, id, capturedAt, photoUri, audio, note, cardInfo, personId);
   return { ...record, status: 'draft', storageKey: 'drafts/' + id + '/' + revision };
 }
 
 async function writeRecord(
   directory: Directory, key: string, id: string, capturedAt: Date,
-  photoUri: string | null, audio: AudioClip[], note: string, cardInfo?: CardInfo,
+  photoUri: string | null, audio: AudioClip[], note: string, cardInfo?: CardInfo, personId?: string,
 ): Promise<SavedRecord> {
+  if (personId !== undefined && !/^[a-zA-Z0-9-]+$/.test(personId)) throw new Error('人物IDが不正です。');
   if (!/^[a-zA-Z0-9-]+$/.test(id) || (!photoUri && audio.length === 0 && !note.trim() && !cardInfo?.name.trim())) {
     throw new Error('保存する写真または音声が必要です。');
   }
@@ -117,7 +120,7 @@ async function writeRecord(
   if (pending.exists) pending.delete();
   pending.create();
   const record: SavedRecord = {
-    version: 1, id, capturedAt: capturedAt.toISOString(), note, cardInfo,
+    version: 1, id, capturedAt: capturedAt.toISOString(), note, cardInfo, personId,
     lastMetOn: [
       capturedAt.getFullYear(), String(capturedAt.getMonth() + 1).padStart(2, '0'),
       String(capturedAt.getDate()).padStart(2, '0'),
