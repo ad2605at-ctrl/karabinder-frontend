@@ -8,6 +8,7 @@ export type SavedRecord = {
   lastMetOn: string;
   photo: string | null;
   audio: { file: string; durationMillis: number }[];
+  note?: string;
 };
 
 function root() {
@@ -22,7 +23,8 @@ async function readRecord(directory: Directory): Promise<SavedRecord> {
   const record = JSON.parse(await new File(directory, 'record.json').text()) as SavedRecord;
   if (record.version !== 1 || record.id !== directory.name ||
       typeof record.capturedAt !== 'string' || typeof record.lastMetOn !== 'string' ||
-      (record.photo !== null && record.photo !== 'photo.jpg') || !Array.isArray(record.audio)) {
+      (record.photo !== null && record.photo !== 'photo.jpg') || !Array.isArray(record.audio) ||
+      (record.note !== undefined && typeof record.note !== 'string')) {
     throw new Error('記録の形式を読み取れません。');
   }
   for (const clip of record.audio) {
@@ -32,7 +34,7 @@ async function readRecord(directory: Directory): Promise<SavedRecord> {
   }
   const files = record.audio.map(clip => clip.file);
   if (record.photo) files.push(record.photo);
-  if (!files.length || files.some(name => !new File(directory, name).exists)) {
+  if ((!files.length && !record.note?.trim()) || files.some(name => !new File(directory, name).exists)) {
     throw new Error('記録のファイルが見つかりません。');
   }
   return record;
@@ -56,9 +58,9 @@ export async function loadRecords() {
 }
 
 export async function saveRecord(
-  id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[],
+  id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note = '',
 ): Promise<SavedRecord> {
-  if (!/^[a-zA-Z0-9-]+$/.test(id) || (!photoUri && audio.length === 0)) {
+  if (!/^[a-zA-Z0-9-]+$/.test(id) || (!photoUri && audio.length === 0 && !note.trim())) {
     throw new Error('保存する写真または音声が必要です。');
   }
   const directory = root();
@@ -70,7 +72,7 @@ export async function saveRecord(
   if (pending.exists) pending.delete();
   pending.create();
   const record: SavedRecord = {
-    version: 1, id, capturedAt: capturedAt.toISOString(),
+    version: 1, id, capturedAt: capturedAt.toISOString(), note,
     lastMetOn: [
       capturedAt.getFullYear(), String(capturedAt.getMonth() + 1).padStart(2, '0'),
       String(capturedAt.getDate()).padStart(2, '0'),

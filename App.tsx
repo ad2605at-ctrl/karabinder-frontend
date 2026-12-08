@@ -10,6 +10,7 @@ function savedCard(record: SavedRecord): ContactCard {
   return {
     id: record.id, name: '氏名未登録', company: null, lastMetOn: record.lastMetOn,
     thumbnail: record.photo ? { uri: recordFileUri(record.id, record.photo) } : undefined,
+    note: record.note,
   };
 }
 

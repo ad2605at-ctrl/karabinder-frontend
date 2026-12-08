@@ -8,6 +8,7 @@ export type ContactCard = {
   lastMetOn: string;
   thumbnail?: ImageSourcePropType;
   summary?: string | null;
+  note?: string;
   email?: string | null;
   phone?: string | null;
   isSample?: boolean;
