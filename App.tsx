@@ -4,7 +4,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
 import { sampleCards, type ContactCard } from './src/sampleCards';
-import { loadRecords, savedMediaUri, updateParticipants, type SavedRecord } from './src/records';
+import { deleteCard, loadRecords, savedMediaUri, updateParticipants, type SavedRecord } from './src/records';
 import { collectPeople } from './src/people';
 
 function savedCard(record: SavedRecord): ContactCard {
@@ -70,10 +70,12 @@ export default function App() {
   const personCards = people.map(person => ({
     ...savedCard(person.primaryRecord), id: person.id, lastMetOn: person.records[0].lastMetOn,
     history: person.records.map(record => ({
-      ...savedCard((record.personId ?? record.id) === person.id ? record : person.primaryRecord),
+      ...savedCard(!record.cardDeleted && (record.personId ?? record.id) === person.id ? record : person.primaryRecord),
       id:record.id, record, lastMetOn:record.lastMetOn, note:record.note,
-      participantNames:[record.personId ?? record.id,...record.participantIds ?? []].map(id =>
-        people.find(person => person.id === id)?.info.name || '氏名未登録'),
+      participantNames:[record.personId ?? record.id,...record.participantIds ?? []].flatMap(id => {
+        const participant = people.find(person => person.id === id);
+        return participant ? [participant.info.name || '氏名未登録'] : [];
+      }),
     })),
   }));
   const cardsByLastMeeting = [...personCards, ...records.filter(record => record.status === 'draft').map(savedCard), ...sampleCards]
@@ -132,6 +134,14 @@ export default function App() {
       {selectedCard && (
         <CardDetailScreen key={selectedCard.id}
           card={cardsByLastMeeting.find(card => card.id === selectedCard.id) ?? selectedCard}
+          onDelete={async id => {
+            await deleteCard(id);
+            const result = await loadRecords();
+            setRecords(result.records);
+            setLoadError(result.unreadable ? '一部の記録を読み込めませんでした。' : '');
+            setSelectedCard(null);
+            setNotice('名刺を削除しました');
+          }}
           people={people} onUpdateParticipants={async (id, ids) => {
             const updated = await updateParticipants(id,ids);
             setRecords(current => current.map(record => record.id === id ? updated : record));
