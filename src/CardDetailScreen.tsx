@@ -1,16 +1,33 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import type { ContactCard } from './sampleCards';
+import type { Person } from './people';
+import { ParticipantPicker } from './ParticipantPicker';
 
-export function CardDetailScreen({ card: personCard, onBack }: { card: ContactCard; onBack: () => void }) {
-  const [selected, setSelected] = useState<ContactCard | null>(null);
-  const card = selected ?? personCard.history?.[0] ?? personCard;
+export function CardDetailScreen({ card: personCard, onBack, people = [], onUpdateParticipants }: {
+  card: ContactCard; onBack: () => void; people?: Person[];
+  onUpdateParticipants?: (id:string,ids:string[]) => Promise<void>;
+}) {
+  const [selected, setSelected] = useState<string | number | null>(null);
+  const card = personCard.history?.find(item => item.id === selected) ?? personCard.history?.[0] ?? personCard;
+  const [editing, setEditing] = useState(false);
+  const [ids, setIds] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const lock = useRef(false);
+  async function saveParticipants() {
+    if (lock.current || !card.record || !onUpdateParticipants) return;
+    lock.current = true; setSaving(true); setError('');
+    try { await onUpdateParticipants(card.record.id,ids); setEditing(false); }
+    catch { setError('参加者を保存できませんでした。もう一度お試しください。'); }
+    finally { lock.current = false; setSaving(false); }
+  }
   const [photoOpen, setPhotoOpen] = useState(false);
   const [contactsOpen, setContactsOpen] = useState(false);
   const [photoFailed, setPhotoFailed] = useState(false);
   return (
-    <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={onBack}>
+    <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={() => {if (!lock.current) onBack();}}>
       <SafeAreaProvider>
         <SafeAreaView style={styles.screen}>
           <View style={styles.page}>
@@ -18,6 +35,7 @@ export function CardDetailScreen({ card: personCard, onBack }: { card: ContactCa
               <Pressable
                 accessibilityRole="button"
                 onPress={onBack}
+                disabled={saving}
                 style={({ pressed }) => [styles.back, pressed && styles.pressed]}
               >
                 <Text style={styles.backLabel}>戻る</Text>
@@ -48,11 +66,31 @@ export function CardDetailScreen({ card: personCard, onBack }: { card: ContactCa
                   {personCard.history.map((item, index) => (
                     <Pressable key={item.id} accessibilityRole="button"
                       accessibilityState={{selected:card.id === item.id}}
-                      onPress={() => { setSelected(item); setPhotoOpen(false); setContactsOpen(false); setPhotoFailed(false); }}
+                      disabled={saving || editing}
+                      onPress={() => { setSelected(item.id); setPhotoOpen(false); setContactsOpen(false); setPhotoFailed(false); }}
                       style={styles.sectionButton}>
                       <Text>{item.lastMetOn.replace(/-/g, '/')}　{item.company || '会社名未登録'}　記録 {personCard.history!.length - index}</Text>
                     </Pressable>
                   ))}
+                </View>
+              )}
+              {!!card.record && onUpdateParticipants && (
+                <View style={styles.summary}>
+                  <Text style={styles.sectionTitle}>会話の参加者</Text>
+                  <Text style={styles.body}>{card.participantNames?.join('、') || card.name}</Text>
+                  {editing ? <>
+                    <ParticipantPicker people={people} primaryId={card.record.personId ?? card.record.id}
+                      selected={ids} onChange={setIds} disabled={saving} />
+                    {!!error && <Text accessibilityRole="alert">{error}</Text>}
+                    <Pressable accessibilityRole="button" disabled={saving} onPress={saveParticipants} style={styles.sectionButton}>
+                      <Text>{saving ? '保存中…' : '参加者を保存'}</Text>
+                    </Pressable>
+                    <Pressable accessibilityRole="button" disabled={saving} onPress={() => setEditing(false)} style={styles.sectionButton}>
+                      <Text>キャンセル</Text>
+                    </Pressable>
+                  </> : <Pressable accessibilityRole="button" onPress={() => {
+                    setIds(card.record?.participantIds ?? []); setError(''); setEditing(true);
+                  }} style={styles.sectionButton}><Text>参加者を変更</Text></Pressable>}
                 </View>
               )}
               <Pressable

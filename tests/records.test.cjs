@@ -60,6 +60,37 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+test('participants share one conversation and edits neither copy media nor lose prior data on failure', async t => {
+  const {store,load,photo,clips,base,fail} = setup(t);
+  const {collectPeople} = peopleModule();
+  const info = {name:'Aさん',company:'会社A',job_title:'',email:'a@example.com',phone:''};
+  await store.saveRecord('person-b',date,null,[],'Bの初回',{...info,name:'Bさん'});
+  await store.saveRecord('person-c',date,null,[],'Cの初回',{...info,name:'Cさん'});
+  await store.saveDraft('shared',date,photo,clips,'全員の会話',info,undefined,['person-b']);
+  assert.equal((await load().loadRecords()).records.find(r=>r.id==='shared').participantIds[0],'person-b');
+  await store.saveRecord('shared',new Date(date.getTime()+1000),photo,clips,'全員の会話',info,undefined,['person-b']);
+  let records = (await load().loadRecords()).records;
+  let people = collectPeople(records);
+  const shared = records.find(r=>r.id==='shared');
+  assert.equal(people.find(p=>p.id==='person-b').records[0], shared);
+  assert.equal(people.find(p=>p.id==='person-b').info.name,'Bさん');
+  assert.equal(people.find(p=>p.id==='shared').records[0], shared);
+  fail('move');
+  await assert.rejects(store.updateParticipants('shared',['person-c']));
+  assert.equal((await load().loadRecords()).records.find(r=>r.id==='shared').participantIds[0],'person-b');
+  fail('');
+  await store.updateParticipants('shared',['person-c']);
+  records = (await load().loadRecords()).records;
+  people = collectPeople(records);
+  assert.equal(records.length,3);
+  assert.equal(people.find(p=>p.id==='person-b').records.length,1);
+  assert.equal(people.find(p=>p.id==='person-c').records[0].note,'全員の会話');
+  assert.equal(people.find(p=>p.id==='person-c').records[0],people.find(p=>p.id==='shared').records[0]);
+  const folder = path.join(base,'karabinder-records/shared');
+  assert.equal(fs.readdirSync(folder).filter(n=>n.endsWith('.jpg')||n.endsWith('.m4a')).length,2);
+  assert.equal(fs.readFileSync(path.join(folder,'audio-0.m4a'),'utf8'),'synthetic-audio');
+  await assert.rejects(store.updateParticipants('shared',['person-c','person-c']));
+});
 function peopleModule() {
   const output = {};
   const source = fs.readFileSync(path.join(__dirname, '../src/people.ts'), 'utf8');

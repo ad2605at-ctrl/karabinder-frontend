@@ -1,7 +1,7 @@
 import { emptyCardInfo, type CardInfo } from './cardInfo';
 import type { SavedRecord } from './records';
 
-export type Person = { id: string; info: CardInfo; records: SavedRecord[] };
+export type Person = { id: string; info: CardInfo; primaryRecord: SavedRecord; records: SavedRecord[] };
 
 export function collectPeople(records: SavedRecord[]): Person[] {
   const people = new Map<string, Person>();
@@ -11,7 +11,17 @@ export function collectPeople(records: SavedRecord[]): Person[] {
     const id = record.personId ?? record.id;
     const person = people.get(id);
     if (person) person.records.push(record);
-    else people.set(id, { id, info: record.cardInfo ?? emptyCardInfo, records: [record] });
+    else people.set(id, { id, info: record.cardInfo ?? emptyCardInfo, primaryRecord: record, records: [record] });
+  }
+  for (const record of ordered) {
+    if (record.status === 'draft') continue;
+    for (const id of record.participantIds ?? []) {
+      const person = people.get(id);
+      if (person && !person.records.some(item => item.id === record.id)) person.records.push(record);
+    }
+  }
+  for (const person of people.values()) {
+    person.records.sort((a,b) => b.capturedAt.localeCompare(a.capturedAt));
   }
   return [...people.values()];
 }
