@@ -16,7 +16,10 @@ function setup(t) {
     constructor(...parts) { this.uri = path.join(...parts.map(p => typeof p === 'string' ? p : p.uri)); }
     get exists() { return fs.existsSync(this.uri); }
     get name() { return path.basename(this.uri); }
-    delete() { fs.rmSync(this.uri, { recursive: true }); }
+    delete() {
+      if (failAt === 'delete-' + this.name) throw Error('Simulated cleanup failure');
+      fs.rmSync(this.uri, { recursive: true });
+    }
     async move(to) {
       if (failAt === 'move') throw Error('Simulated move failure');
       fs.renameSync(this.uri, to.uri);
@@ -60,6 +63,90 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+test('deleting one registration removes its media and shadowed drafts across restarts', async t => {
+  const {store, load, base, photo, clips, fail} = setup(t);
+  await store.saveDraft('first', date, photo, clips, '下書き');
+  await store.saveRecord('first', date, photo, clips, '初回');
+  await store.saveRecord('second', date, null, [], '同じ人物の別の名刺', undefined, 'first');
+  await store.saveDraft('other', date, null, [], '別の下書き');
+  for (const id of ['../first', 'drafts']) await assert.rejects(store.deleteCard(id));
+  fail('move');
+  await assert.rejects(store.deleteCard('first'));
+  assert.equal((await load().loadRecords()).records.find(record => record.id === 'first').note, '初回');
+  fail('delete-.removed-first');
+  await assert.rejects(store.deleteCard('first'));
+  fail('');
+  const fresh = load();
+  const {records, unreadable} = await fresh.loadRecords();
+  assert.equal(unreadable, 0);
+  assert.deepEqual(Array.from(records, r => r.id).sort(), ['other', 'second']);
+  assert.equal(peopleModule().collectPeople(records)[0].primaryRecord.id, 'second');
+  for (const name of ['first', '.removed-first', 'drafts/first']) {
+    assert(!fs.existsSync(path.join(base, 'karabinder-records', name)));
+  }
+  await fresh.deleteCard('first'); // retry after an interrupted success
+});
+
+test('deleting a shared card erases card data while other participants retain the same memo and audio', async t => {
+  const {store, load, base, photo, clips, fail} = setup(t);
+  const info = {name:'名刺の氏名', company:'勤務先', job_title:'', email:'', phone:''};
+  await store.saveRecord('guest', date, null, [], '参加者の名刺');
+  await store.saveDraft('owner', date, photo, clips, '以前の下書き');
+  await store.saveRecord('owner', date, photo, clips, '共有メモ', info, undefined, ['guest']);
+  fail('move');
+  await assert.rejects(store.deleteCard('owner'));
+  assert.equal((await store.loadRecords()).records.find(r => r.id === 'owner').cardInfo.name, info.name);
+  fail('delete-photo.jpg');
+  await assert.rejects(store.deleteCard('owner'));
+  fail('');
+  const {records, unreadable} = await load().loadRecords();
+  assert.equal(unreadable, 0);
+  const people = peopleModule().collectPeople(records);
+  assert.deepEqual(Array.from(people, person => person.id), ['guest']);
+  const shared = people[0].records.find(r => r.id === 'owner');
+  assert.equal(shared.note, '共有メモ');
+  assert.equal(shared.cardInfo, undefined);
+  assert.equal(shared.photo, null);
+  assert.equal(fs.readFileSync(store.savedMediaUri(shared, shared.audio[0].file), 'utf8'), 'synthetic-audio');
+  const root = path.join(base, 'karabinder-records');
+  assert.deepEqual(fs.readdirSync(path.join(root, 'owner')).sort(), ['audio-0.m4a', 'conversation.json']);
+  assert(!fs.existsSync(path.join(root, 'drafts/owner')));
+  await store.deleteCard('guest');
+  assert.equal((await load().loadRecords()).records.length, 0);
+  assert(!fs.existsSync(path.join(root, 'owner')));
+});
+
+test('participants share one conversation and edits neither copy media nor lose prior data on failure', async t => {
+  const {store,load,photo,clips,base,fail} = setup(t);
+  const {collectPeople} = peopleModule();
+  const info = {name:'Aさん',company:'会社A',job_title:'',email:'a@example.com',phone:''};
+  await store.saveRecord('person-b',date,null,[],'Bの初回',{...info,name:'Bさん'});
+  await store.saveRecord('person-c',date,null,[],'Cの初回',{...info,name:'Cさん'});
+  await store.saveDraft('shared',date,photo,clips,'全員の会話',info,undefined,['person-b']);
+  assert.equal((await load().loadRecords()).records.find(r=>r.id==='shared').participantIds[0],'person-b');
+  await store.saveRecord('shared',new Date(date.getTime()+1000),photo,clips,'全員の会話',info,undefined,['person-b']);
+  let records = (await load().loadRecords()).records;
+  let people = collectPeople(records);
+  const shared = records.find(r=>r.id==='shared');
+  assert.equal(people.find(p=>p.id==='person-b').records[0], shared);
+  assert.equal(people.find(p=>p.id==='person-b').info.name,'Bさん');
+  assert.equal(people.find(p=>p.id==='shared').records[0], shared);
+  fail('move');
+  await assert.rejects(store.updateParticipants('shared',['person-c']));
+  assert.equal((await load().loadRecords()).records.find(r=>r.id==='shared').participantIds[0],'person-b');
+  fail('');
+  await store.updateParticipants('shared',['person-c']);
+  records = (await load().loadRecords()).records;
+  people = collectPeople(records);
+  assert.equal(records.length,3);
+  assert.equal(people.find(p=>p.id==='person-b').records.length,1);
+  assert.equal(people.find(p=>p.id==='person-c').records[0].note,'全員の会話');
+  assert.equal(people.find(p=>p.id==='person-c').records[0],people.find(p=>p.id==='shared').records[0]);
+  const folder = path.join(base,'karabinder-records/shared');
+  assert.equal(fs.readdirSync(folder).filter(n=>n.endsWith('.jpg')||n.endsWith('.m4a')).length,2);
+  assert.equal(fs.readFileSync(path.join(folder,'audio-0.m4a'),'utf8'),'synthetic-audio');
+  await assert.rejects(store.updateParticipants('shared',['person-c','person-c']));
+});
 function peopleModule() {
   const output = {};
   const source = fs.readFileSync(path.join(__dirname, '../src/people.ts'), 'utf8');
