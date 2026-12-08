@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { FlatList, Image, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Image, Pressable, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
 import { sampleCards, type ContactCard } from './src/sampleCards';
+import { searchCards } from './src/cardSearch';
 import { loadRecords, recordFileUri, type SavedRecord } from './src/records';
 
 function savedCard(record: SavedRecord): ContactCard {
@@ -39,6 +40,7 @@ function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) 
 }
 
 export default function App() {
+  const [query, setQuery] = useState('');
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const [selectedCard, setSelectedCard] = useState<ContactCard | null>(null);
   const [records, setRecords] = useState<SavedRecord[]>([]);
@@ -75,6 +77,18 @@ export default function App() {
         <StatusBar barStyle="dark-content" />
         <View style={styles.page}>
           <Text accessibilityRole="header" style={styles.title}>名刺一覧</Text>
+          <TextInput
+            accessibilityLabel="氏名・会社名で検索"
+            placeholder="氏名・会社名で検索"
+            placeholderTextColor="#4f655a"
+            value={query}
+            onChangeText={setQuery}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+            clearButtonMode="while-editing"
+            style={styles.search}
+          />
           {loading && <Text>読み込み中…</Text>}
           {notice !== '' && <Text accessibilityLiveRegion="polite">{notice}</Text>}
           {loadError !== '' && (
@@ -86,10 +100,15 @@ export default function App() {
             </View>
           )}
           <FlatList
-            data={cardsByLastMeeting}
+            data={searchCards(cardsByLastMeeting, query)}
+            keyboardShouldPersistTaps="handled"
             keyExtractor={(card) => String(card.id)}
             renderItem={({ item }) => <CardRow card={item} onPress={() => setSelectedCard(item)} />}
-            ListEmptyComponent={<Text style={styles.empty}>登録された名刺はまだありません</Text>}
+            ListEmptyComponent={loading ? undefined : (
+              <Text accessibilityLiveRegion="polite" style={styles.empty}>
+                {cardsByLastMeeting.length ? '一致する名刺がありません' : '登録された名刺はまだありません'}
+              </Text>
+            )}
           />
           <View style={styles.footer}>
             <Pressable
@@ -132,6 +151,11 @@ const styles = StyleSheet.create({
     fontSize: 30,
     fontWeight: '700',
     color: '#172f28',
+  },
+  search: {
+    minHeight: 48, marginVertical: 12, paddingHorizontal: 14,
+    borderWidth: 1, borderColor: '#85988a', borderRadius: 8,
+    backgroundColor: '#ffffff', color: '#172f28', fontSize: 16,
   },
   row: {
     flexDirection: 'row',
