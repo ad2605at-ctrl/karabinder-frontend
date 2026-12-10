@@ -5,6 +5,7 @@
     "version": "0.1.0",
     "platforms": ["ios", "android"],
     "plugins": [
+      "expo-secure-store",
       ["expo-audio", {
         "microphonePermission": "名刺交換で話した内容を録音するためにマイクを使用します。",
         "enableBackgroundRecording": false,
