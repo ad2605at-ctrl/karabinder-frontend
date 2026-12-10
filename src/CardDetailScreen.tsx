@@ -24,7 +24,7 @@ export function CardDetailScreen({ card, onBack }: { card: ContactCard; onBack: 
             </View>
             <ScrollView contentContainerStyle={styles.content}>
               {card.isSample && <Text style={styles.secondary}>サンプルデータ</Text>}
-              <Text style={styles.secondary}>会った日　{card.lastMetOn.replace(/-/g, '/')}</Text>
+              <Text style={styles.secondary}>{card.dateLabel ?? '会った日'}　{card.lastMetOn.replace(/-/g, '/')}</Text>
               <Text selectable style={styles.name}>{card.name.trim() || '氏名未登録'}</Text>
               <Text selectable style={styles.company}>{card.company?.trim() || '会社名未登録'}</Text>
               <View style={styles.summary}>
