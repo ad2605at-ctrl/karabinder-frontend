@@ -69,7 +69,7 @@ async function setup(t, responses, draft, people = []) {
     return { status, ok: status === 200, json: async () => response };
   }
   for (const file of ['cardInfo.ts', 'session.ts', 'cardOcr.ts', 'people.ts', 'PersonCandidates.tsx',
-    'CardInfoEditor.tsx', 'RegistrationScreen.tsx']) {
+    'IndustryChoices.tsx', 'CardInfoEditor.tsx', 'RegistrationScreen.tsx']) {
     const source = fs.readFileSync(path.join(__dirname, '..', 'src', file), 'utf8');
     const js = ts.transpileModule(source, { compilerOptions: {
       module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
@@ -89,7 +89,8 @@ async function setup(t, responses, draft, people = []) {
     }));
   });
   t.after(async () => { await act(async () => ui.unmount()); });
-  const button = label => ui.root.findAllByType('Pressable').find(node =>
+  const button = (label, role) => ui.root.findAllByType('Pressable').find(node =>
+    (!role || node.props.accessibilityRole === role) &&
     node.findAllByType('Text').some(text => text.children.includes(label)));
   const press = async label => {
     const node = button(label);
@@ -148,6 +149,26 @@ test('missing draft target cannot silently relink to a namesake or create a new 
   assert(next.button('別人として登録（選択中）').props.accessibilityState.checked);
   await next.press('完了');
   assert.equal(next.saved[0].at(-1), 'draft');
+});
+
+test('industry survives OCR and draft resumption, and can be cleared before confirmation', async t => {
+  const first = await setup(t, [[], {id: 7}, {}, {status: 'done', draft: {name: '見本'}}]);
+  await first.press('業界を選択');
+  await first.press('製造');
+  await first.press('写真から読み取る');
+  await first.press('下書き保存して戻る');
+  assert.equal(first.saved[0].cardInfo.industry, '製造');
+  const resumed = await setup(t, [{}], first.saved[0]);
+  await resumed.press('業界を選択');
+  assert(resumed.button('製造', 'radio').props.accessibilityState.checked);
+  await resumed.type('業界名', '  農林水産  ');
+  await resumed.press('完了');
+  assert.equal(JSON.parse(resumed.calls.at(-1).body).industry, '農林水産');
+  const cleared = await setup(t, [{}], first.saved[0]);
+  await cleared.press('業界を選択');
+  await cleared.press('未設定');
+  await cleared.press('完了');
+  assert.equal(JSON.parse(cleared.calls.at(-1).body).industry, null);
 });
 
 test('OCR fills empty fields, preserves manual edits and saves the resumed draft to the same card', async t => {

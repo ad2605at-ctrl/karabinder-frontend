@@ -2,6 +2,7 @@ export type CardInfo = {
   name: string;
   company: string;
   department?: string;
+  industry?: string;
   job_title: string;
   email: string;
   phone: string;
@@ -9,10 +10,16 @@ export type CardInfo = {
 
 export const emptyCardInfo: CardInfo = { name: '', company: '', job_title: '', email: '', phone: '' };
 
+export function normalizeIndustry(value?: string | null) {
+  const name = value?.trim() ?? '';
+  return name === '未設定' ? '' : name;
+}
+
 export function isCardInfo(value: unknown): value is CardInfo {
   if (!value || typeof value !== 'object') return false;
   const fields = value as Record<string, unknown>;
   return (fields.department === undefined || typeof fields.department === 'string') &&
+    (fields.industry === undefined || typeof fields.industry === 'string') &&
     Object.keys(emptyCardInfo).every(key => typeof fields[key] === 'string');
 }
 

@@ -52,6 +52,7 @@ function setup(t) {
     vm.runInNewContext(js, { exports: output, require: name => name === './cardInfo' ? info : ({ Directory, File, Paths: { document: base } }) });
     return {
       loadRecords: () => output.loadRecords(accountKey),
+      updateLocalIndustry: (...args) => output.updateLocalIndustry(accountKey, ...args),
       saveDraft: (...args) => output.saveDraft(accountKey, ...args),
       savedMediaUri: (...args) => output.savedMediaUri(accountKey, ...args),
       saveRecord: (...args) => output.saveRecord(accountKey, ...args),
@@ -66,6 +67,34 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+test('local industry edits survive restart and failed writes without modifying other records or media', async t => {
+  const {store,load,photo,clips,fail} = setup(t);
+  const info = {name:'テスト', company:'会社', job_title:'', phone:'', email:'', industry:'製造'};
+  await store.saveRecord('first', date, photo, clips, 'メモ', info);
+  await store.saveRecord('second', date, photo, [], '別の名刺', info, undefined, 'first');
+  await store.saveRecord('server', date, null, [], '', info, 7);
+  await load('test-2').saveRecord('first', date, null, [], '別アカウント');
+  const read = async id => (await load().loadRecords()).records.find(record => record.id === id);
+  await store.updateLocalIndustry('first', ' 建設 ');
+  assert.equal((await read('first')).cardInfo.industry, '建設');
+  for (const point of ['write', 'move']) {
+    fail(point);
+    await assert.rejects(store.updateLocalIndustry('first', '教育'));
+    assert.equal((await read('first')).cardInfo.industry, '建設');
+  }
+  fail('');
+  await store.updateLocalIndustry('first', '');
+  const updated = await read('first');
+  assert.equal(updated.cardInfo.industry, '');
+  assert.equal(updated.note, 'メモ');
+  assert.equal(updated.cardInfo.name, 'テスト');
+  assert.equal(fs.readFileSync(store.recordFileUri('first','audio-0.m4a'),'utf8'),'synthetic-audio');
+  assert.equal(fs.readFileSync(store.recordFileUri('first','photo.jpg'),'utf8'),'synthetic-photo');
+  assert.equal((await read('second')).cardInfo.industry, '製造');
+  assert.equal((await load('test-2').loadRecords()).records[0].cardInfo, undefined);
+  await assert.rejects(store.updateLocalIndustry('server', '教育'));
+  await assert.rejects(store.updateLocalIndustry('../first', '教育'));
+});
 test('explicit same-person selection preserves histories and keeps namesakes separate', async t => {
   const {store,load,photo,clips} = setup(t);
   const {collectPeople,findCandidates} = require('../src/people.ts');

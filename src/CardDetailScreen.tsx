@@ -2,11 +2,65 @@ import { useEffect, useState } from 'react';
 import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import type { ContactCard } from './sampleCards';
-import { loadCardHistory, Unauthorized, type CardHistory, type Session } from './session';
+import { loadCardHistory, Unauthorized, updateCardIndustry, type CardHistory, type Session } from './session';
+import { normalizeIndustry } from './cardInfo';
+import { IndustryChoices } from './IndustryChoices';
 
 type AccountProps = { session: Session; expired: () => void };
 
-function ServerHistory({ id, session, expired }: AccountProps & { id: number }) {
+function IndustryEditor({ value, save, setSaving, saving, expired }: {
+  value: string; save: (industry: string) => Promise<void>; expired: () => void;
+  saving: boolean; setSaving: (saving: boolean) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  async function submit() {
+    if (saving || draft === null) return;
+    setSaving(true);
+    setFailed(false);
+    try {
+      await save(normalizeIndustry(draft));
+      setDraft(null);
+    } catch (error) {
+      if (error instanceof Unauthorized) expired();
+      else setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <View style={styles.industry}>
+      <View style={styles.industryRow}>
+        <Text style={styles.secondary}>業界</Text>
+        <Text style={[styles.body, { flex: 1 }]}>{value || '未設定'}</Text>
+        {draft === null && (
+          <Pressable accessibilityRole="button" style={styles.change} onPress={() => setDraft(value)}>
+            <Text style={styles.backLabel}>業界を変更</Text>
+          </Pressable>
+        )}
+      </View>
+      {draft !== null && <>
+        <IndustryChoices value={draft} onChange={setDraft} disabled={saving} />
+        {failed && <Text accessibilityRole="alert" style={styles.error}>
+          業界を保存できませんでした。もう一度「業界を保存」を押してください。
+        </Text>}
+        <View style={styles.industryRow}>
+          <Pressable accessibilityRole="button" disabled={saving} style={styles.back}
+            onPress={() => { setDraft(null); setFailed(false); }}>
+            <Text style={styles.backLabel}>キャンセル</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" disabled={saving} style={[styles.back, styles.save]} onPress={submit}>
+            <Text style={styles.saveLabel}>{saving ? '保存中…' : '業界を保存'}</Text>
+          </Pressable>
+        </View>
+      </>}
+    </View>
+  );
+}
+
+function ServerHistory({ id, session, expired, saving, setSaving }: AccountProps & {
+  id: number; saving: boolean; setSaving: (saving: boolean) => void;
+}) {
   const [detail, setDetail] = useState<CardHistory>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -24,12 +78,17 @@ function ServerHistory({ id, session, expired }: AccountProps & { id: number }) 
   if (failed) return (
     <Pressable accessibilityRole="button" style={styles.sectionButton}
       onPress={() => { setFailed(false); setAttempt(value => value + 1); }}>
-      <Text>会話とメモを取得できませんでした。再読み込み</Text>
+      <Text>業界・会話・メモを取得できませんでした。再読み込み</Text>
     </Pressable>
   );
-  if (!detail) return <Text>会話とメモを読み込み中…</Text>;
+  if (!detail) return <Text>業界・会話・メモを読み込み中…</Text>;
   return (
     <View style={styles.summary}>
+      <IndustryEditor value={detail.industry} saving={saving} setSaving={setSaving} expired={expired}
+        save={async industry => {
+          await updateCardIndustry(session, id, industry);
+          setDetail({ ...detail, industry });
+        }} />
       <Text accessibilityRole="header" style={styles.sectionTitle}>会話の要約</Text>
       {!detail.conversations.length && <Text>要約はまだ生成されていません。</Text>}
       {detail.conversations.map(conversation => (
@@ -44,22 +103,25 @@ function ServerHistory({ id, session, expired }: AccountProps & { id: number }) 
   );
 }
 
-export function CardDetailScreen({ card: personCard, onBack, session, expired }: AccountProps & {
+export function CardDetailScreen({ card: personCard, onBack, session, expired, saveLocalIndustry }: AccountProps & {
   card: ContactCard; onBack: () => void;
+  saveLocalIndustry: (id: string, industry: string) => Promise<void>;
 }) {
-  const [selected, setSelected] = useState<ContactCard | null>(null);
-  const card = selected ?? personCard.history?.[0] ?? personCard;
+  const [selectedId, setSelectedId] = useState<ContactCard['id']>();
+  const card = personCard.history?.find(item => item.id === selectedId) ?? personCard.history?.[0] ?? personCard;
+  const [saving, setSaving] = useState(false);
   const [photoOpen, setPhotoOpen] = useState(false);
   const [contactsOpen, setContactsOpen] = useState(false);
   const [photoFailed, setPhotoFailed] = useState(false);
   return (
-    <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={onBack}>
+    <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={() => { if (!saving) onBack(); }}>
       <SafeAreaProvider>
         <SafeAreaView style={styles.screen}>
           <View style={styles.page}>
             <View style={styles.header}>
               <Pressable
                 accessibilityRole="button"
+                disabled={saving}
                 onPress={onBack}
                 style={({ pressed }) => [styles.back, pressed && styles.pressed]}
               >
@@ -67,7 +129,8 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired }:
               </Pressable>
               <Text accessibilityRole="header" style={styles.title}>名刺の詳細</Text>
             </View>
-            <ScrollView contentContainerStyle={styles.content}>
+            <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled"
+              automaticallyAdjustKeyboardInsets>
               {card.isSample && <Text style={styles.secondary}>サンプルデータ</Text>}
               <Text style={styles.secondary}>{card.dateLabel ?? '会った日'}　{card.lastMetOn.replace(/-/g, '/')}</Text>
               <Text selectable style={styles.name}>{card.name.trim() || '氏名未登録'}</Text>
@@ -75,8 +138,11 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired }:
               {!!card.department && <Text selectable style={styles.company}>{card.department}</Text>}
               {!!card.jobTitle && <Text selectable style={styles.company}>{card.jobTitle}</Text>}
               {card.serverCardId ? (
-                <ServerHistory key={card.serverCardId} id={card.serverCardId} session={session} expired={expired} />
+                <ServerHistory key={card.serverCardId} id={card.serverCardId} session={session} expired={expired}
+                  saving={saving} setSaving={setSaving} />
               ) : <View style={styles.summary}>
+                {!card.isSample && <IndustryEditor key={card.id} value={card.industry ?? ''} expired={expired}
+                  saving={saving} setSaving={setSaving} save={industry => saveLocalIndustry(String(card.id), industry)} />}
                 <Text accessibilityRole="header" style={styles.sectionTitle}>会話の要約</Text>
                 <Text selectable style={styles.body}>
                   {card.summary?.trim() || '要約はまだ生成されていません。'}
@@ -95,7 +161,8 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired }:
                   {personCard.history.map((item, index) => (
                     <Pressable key={item.id} accessibilityRole="button"
                       accessibilityState={{ selected: card.id === item.id }}
-                      onPress={() => { setSelected(item); setPhotoOpen(false); setContactsOpen(false); setPhotoFailed(false); }}
+                      disabled={saving}
+                      onPress={() => { setSelectedId(item.id); setPhotoOpen(false); setContactsOpen(false); setPhotoFailed(false); }}
                       style={styles.sectionButton}>
                       <View style={{ flex: 1 }}>
                         <Text style={styles.secondary}>{item.lastMetOn.replace(/-/g, '/')}　記録 {personCard.history!.length - index}</Text>
@@ -173,6 +240,12 @@ const styles = StyleSheet.create({
   company: { fontSize: 18, color: '#364d41' },
   secondary: { fontSize: 15, color: '#4f655a' },
   summary: { gap: 12, paddingVertical: 20 },
+  industry: { gap: 12, paddingBottom: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#bdc8be' },
+  industryRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' },
+  change: { minHeight: 44, justifyContent: 'center' },
+  save: { backgroundColor: '#205c4a' },
+  saveLabel: { color: '#fff', fontWeight: '600', fontSize: 17 },
+  error: { color: '#96342b', fontSize: 15 },
   sectionTitle: { fontSize: 19, fontWeight: '600', color: '#172f28' },
   body: { fontSize: 17, lineHeight: 28, color: '#172f28' },
   sectionButton: {

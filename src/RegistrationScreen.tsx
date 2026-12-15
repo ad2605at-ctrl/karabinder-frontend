@@ -6,7 +6,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useCardCamera } from './useCardCamera';
 import { useConversationRecording } from './useConversationRecording';
 import { saveDraft, saveRecord, savedMediaUri, type AudioClip, type SavedRecord } from './records';
-import { emptyCardInfo, type CardReader } from './cardInfo';
+import { emptyCardInfo, normalizeIndustry, type CardReader } from './cardInfo';
 import { confirmCard, readOcr, reserveCard, uploadPhoto } from './cardOcr';
 import { Unauthorized, type Session } from './session';
 import { CardInfoEditor } from './CardInfoEditor';
@@ -46,6 +46,10 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
     : personId !== newId && !candidates.some(({ person }) => person.id === personId);
   async function save(clips: AudioClip[], action: 'done' | 'draft') {
     if (!camera.photoUri && clips.length === 0 && !note.trim() && !cardInfo.name.trim() && !cardInfo.email.trim()) {
+      if (normalizeIndustry(cardInfo.industry)) {
+        setSaveError('業界を保存するには、氏名またはメールアドレスを入力してください。');
+        return;
+      }
       onDone();
       return;
     }

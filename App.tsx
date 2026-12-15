@@ -4,7 +4,8 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
 import { sampleCards, type ContactCard } from './src/sampleCards';
-import { loadRecords, savedMediaUri, type SavedRecord } from './src/records';
+import { loadRecords, savedMediaUri, updateLocalIndustry, type SavedRecord } from './src/records';
+import { normalizeIndustry } from './src/cardInfo';
 import { searchCards } from './src/cardSearch';
 import { collectPeople } from './src/people';
 import { AccountGate } from './src/AccountGate';
@@ -18,6 +19,7 @@ function savedCard(accountKey: string, record: SavedRecord): ContactCard {
     company: record.cardInfo?.company.trim() || null, lastMetOn: record.lastMetOn,
     email: record.cardInfo?.email, phone: record.cardInfo?.phone, jobTitle: record.cardInfo?.job_title,
     department: record.cardInfo?.department,
+    industry: normalizeIndustry(record.cardInfo?.industry),
     thumbnail: record.photo ? { uri: savedMediaUri(accountKey, record, record.photo) } : undefined,
     isDraft: record.status === 'draft',
     note: record.note,
@@ -69,7 +71,7 @@ function AccountList({ session, signOut, expired }: {
   const list = useRef<FlatList<ContactCard>>(null);
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const [activeDraft, setActiveDraft] = useState<SavedRecord | undefined>();
-  const [selectedCard, setSelectedCard] = useState<ContactCard | null>(null);
+  const [selectedId, setSelectedId] = useState<ContactCard['id'] | null>(null);
   const [records, setRecords] = useState<SavedRecord[]>([]);
   const [serverCards, setServerCards] = useState<ContactCard[]>([]);
   const [loading, setLoading] = useState(true);
@@ -108,6 +110,11 @@ function AccountList({ session, signOut, expired }: {
   const completed = [...personCards, ...sampleCards]
     .sort((a, b) => b.lastMetOn.localeCompare(a.lastMetOn));
   const cards = [...localCards.filter(card => card.isDraft), ...completed];
+  const selectedCard = completed.find(card => card.id === selectedId);
+  async function saveLocalIndustry(id: string, industry: string) {
+    const updated = await updateLocalIndustry(session.accountKey, id, industry);
+    setRecords(current => current.map(record => record.id === id ? updated : record));
+  }
   const closeRegistration = (record?: SavedRecord) => {
     if (record) {
       setRecords(current => [record, ...current.filter(item => item.id !== record.id)]);
@@ -163,7 +170,7 @@ function AccountList({ session, signOut, expired }: {
                 setActiveDraft(records.find(record => record.id === item.id));
                 setRegistrationOpen(true);
               } else {
-                setSelectedCard(item);
+                setSelectedId(item.id);
               }
             }} />}
             ListEmptyComponent={loading ? undefined : (
@@ -188,7 +195,7 @@ function AccountList({ session, signOut, expired }: {
         expired={expired} onDone={closeRegistration} />}
       {selectedCard && (
           <CardDetailScreen key={selectedCard.id} card={selectedCard} session={session}
-            expired={expired} onBack={() => setSelectedCard(null)} />
+            expired={expired} saveLocalIndustry={saveLocalIndustry} onBack={() => setSelectedId(null)} />
       )}
     </>
   );
