@@ -83,7 +83,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
-      return load(relative + (/AccountGate|CardDetailScreen/.test(name) ? '.tsx' : '.ts'));
+      return load(relative + (/AccountGate|CardDetailScreen|ParticipantPicker/.test(name) ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
       URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});

@@ -4,9 +4,9 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
 import { sampleCards, type ContactCard } from './src/sampleCards';
-import { loadRecords, savedMediaUri, type SavedRecord } from './src/records';
+import { deleteCard, loadRecords, savedMediaUri, updateParticipants, type SavedRecord } from './src/records';
 import { searchCards } from './src/cardSearch';
-import { collectPeople } from './src/people';
+import { buildPersonCards, collectPeople } from './src/people';
 import { AccountGate } from './src/AccountGate';
 import { loadAccountCards, Unauthorized, type Session } from './src/session';
 
@@ -20,21 +20,21 @@ function savedCard(accountKey: string, record: SavedRecord): ContactCard {
     department: record.cardInfo?.department,
     thumbnail: record.photo ? { uri: savedMediaUri(accountKey, record, record.photo) } : undefined,
     isDraft: record.status === 'draft',
-    note: record.note,
+    note: record.note, record,
   };
 }
 
 function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) {
   const day = card.lastMetOn.replace(/-/g, '/');
   const company = card.company ?? '会社名未登録';
-  const name = card.name || '氏名未登録';
+  const name = card.name || (card.isDraft && card.record?.conversationOnly ? '会話の下書き' : '氏名未登録');
   const count = card.history?.length ?? 1;
   return (
     <Pressable
       accessible
       accessibilityRole="button"
       accessibilityLabel={card.isDraft ? `下書き、${name}、${company}、${day}`
-        : `${name}、${company}、${card.dateLabel ?? '最後に会った日'} ${day}、名刺${count}件`}
+        : `${name}、${company}、${card.dateLabel ?? '最後に会った日'} ${day}、履歴${count}件`}
       accessibilityHint={card.isDraft ? '下書きの編集を再開します' : '名刺の詳細を開きます'}
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
@@ -45,7 +45,9 @@ function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) 
           <Text style={styles.date}>{card.dateLabel && card.dateLabel + '　'}{day}</Text>
         </View>
         <Text style={styles.name}>{name}</Text>
-        <Text style={styles.company}>{company}</Text>
+        <Text numberOfLines={2} style={styles.company}>
+          {card.isDraft && card.record?.conversationOnly ? card.note?.trim() || '録音あり' : company}
+        </Text>
         {count > 1 && <Text style={styles.date}>名刺・会話の履歴 {count}件</Text>}
       </View>
       {card.thumbnail && (
@@ -101,10 +103,7 @@ function AccountList({ session, signOut, expired }: {
   const remoteOnly = serverCards.filter(card => !card.serverCardId || !linked.has(card.serverCardId));
   const localCards = records.map(record => savedCard(session.accountKey, record));
   const people = collectPeople([...localCards, ...remoteOnly]);
-  const personCards = people.map(person => ({
-    ...person.cards[0], id: person.id, history: person.cards,
-    name: person.cards.find(card => card.name)?.name || '氏名未登録',
-  }));
+  const personCards = buildPersonCards(people, localCards);
   const completed = [...personCards, ...sampleCards]
     .sort((a, b) => b.lastMetOn.localeCompare(a.lastMetOn));
   const cards = [...localCards.filter(card => card.isDraft), ...completed];
@@ -187,8 +186,21 @@ function AccountList({ session, signOut, expired }: {
       {registrationOpen && <RegistrationScreen draft={activeDraft} people={people} session={session}
         expired={expired} onDone={closeRegistration} />}
       {selectedCard && (
-          <CardDetailScreen key={selectedCard.id} card={selectedCard} session={session}
-            expired={expired} onBack={() => setSelectedCard(null)} />
+        <CardDetailScreen key={selectedCard.id}
+          card={completed.find(card => card.id === selectedCard.id) ?? selectedCard}
+          people={people} session={session} expired={expired} onBack={() => setSelectedCard(null)}
+          onUpdateParticipants={async (id, ids) => {
+            const updated = await updateParticipants(session.accountKey, id, ids);
+            setRecords(current => current.map(record => record.id === id ? updated : record));
+          }}
+          onDelete={async id => {
+            await deleteCard(session.accountKey, id);
+            const result = await loadRecords(session.accountKey);
+            setRecords(result.records);
+            if (result.unreadable) setLoadError('一部の記録を読み込めませんでした。');
+            setSelectedCard(null);
+            setNotice('名刺を削除しました');
+          }} />
       )}
     </>
   );

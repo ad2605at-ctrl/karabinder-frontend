@@ -53,8 +53,8 @@ async function setup(t, responses, draft, people = []) {
     }) },
     './records': {
       savedMediaUri: () => 'file:///card.jpg',
-      saveDraft: async (key, id, date, photo, audio, note, cardInfo, serverCardId, photoUploaded, personId) => {
-        const record = { id, capturedAt: date.toISOString(), photo, audio, note, cardInfo, serverCardId, photoUploaded, personId };
+      saveDraft: async (key, id, date, photo, audio, note, cardInfo, serverCardId, photoUploaded, personId, participantIds) => {
+        const record = { id, capturedAt: date.toISOString(), photo, audio, note, cardInfo, serverCardId, photoUploaded, personId, participantIds };
         snapshots.push(record);
         return record;
       },
@@ -68,7 +68,7 @@ async function setup(t, responses, draft, people = []) {
     const status = typeof response === 'number' ? response : 200;
     return { status, ok: status === 200, json: async () => response };
   }
-  for (const file of ['cardInfo.ts', 'session.ts', 'cardOcr.ts', 'people.ts', 'PersonCandidates.tsx',
+  for (const file of ['cardInfo.ts', 'session.ts', 'cardOcr.ts', 'people.ts', 'PersonCandidates.tsx', 'ParticipantPicker.tsx',
     'CardInfoEditor.tsx', 'RegistrationScreen.tsx']) {
     const source = fs.readFileSync(path.join(__dirname, '..', 'src', file), 'utf8');
     const js = ts.transpileModule(source, { compilerOptions: {
@@ -120,7 +120,7 @@ test('matching OCR requires a decision, resumes the choice and patches only the 
   assert(next.button('追加先に選択済み').props.accessibilityState.checked);
   await next.press('完了');
   assert.deepEqual(next.calls.map(call => call.path), ['/cards/8']);
-  assert.equal(next.saved[0].at(-1), 'server-7');
+  assert.equal(next.saved[0].at(-2), 'server-7');
   assert.equal(JSON.parse(next.calls[0].body).personId, undefined);
 });
 
@@ -132,7 +132,7 @@ test('editing identity invalidates stale choice and namesakes can be saved separ
   assert(!screen.button('追加先に選択済み'));
   await screen.press('別人として登録');
   await screen.press('完了');
-  assert.equal(screen.saved[0].at(-1), 'new-id');
+  assert.equal(screen.saved[0].at(-2), 'new-id');
   assert.equal(screen.calls.length, 0);
 });
 
@@ -147,7 +147,7 @@ test('missing draft target cannot silently relink to a namesake or create a new 
   const next = await setup(t, [], screen.saved[0], people);
   assert(next.button('別人として登録（選択中）').props.accessibilityState.checked);
   await next.press('完了');
-  assert.equal(next.saved[0].at(-1), 'draft');
+  assert.equal(next.saved[0].at(-2), 'draft');
 });
 
 test('OCR fills empty fields, preserves manual edits and saves the resumed draft to the same card', async t => {

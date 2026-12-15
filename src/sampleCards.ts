@@ -1,4 +1,5 @@
 import type { ImageSourcePropType } from 'react-native';
+import type { SavedRecord } from './records';
 
 export type ContactCard = {
   id: number | string;
@@ -12,6 +13,8 @@ export type ContactCard = {
   note?: string;
   isDraft?: boolean;
   history?: ContactCard[];
+  record?: SavedRecord;
+  shared?: boolean;
   personId?: string;
   capturedAt?: string;
   audioCount?: number;
