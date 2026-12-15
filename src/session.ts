@@ -1,6 +1,7 @@
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import type { ContactCard } from './sampleCards';
+import { isPendingName } from './cardInfo';
 
 export type Session = {
   token: string;
@@ -27,10 +28,13 @@ async function serverKey() {
   return Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, apiUrl());
 }
 
-async function request(path: string, options: RequestInit) {
+export async function request(path: string, options: RequestInit) {
   const url = apiUrl() + path;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const cancel = () => controller.abort();
+  if (options.signal?.aborted) cancel();
+  options.signal?.addEventListener('abort', cancel);
+  const timeout = setTimeout(cancel, options.body instanceof FormData ? 60000 : 15000);
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
     if (response.status === 401) throw new Unauthorized();
@@ -43,10 +47,11 @@ async function request(path: string, options: RequestInit) {
     throw error;
   } finally {
     clearTimeout(timeout);
+    options.signal?.removeEventListener('abort', cancel);
   }
 }
 
-function bearer(token: string) {
+export function bearer(token: string) {
   return { Authorization: 'Bearer ' + token };
 }
 
@@ -100,8 +105,10 @@ export async function loadAccountCards(session: Session): Promise<ContactCard[]>
     const page = await request(`/cards?limit=${limit}&offset=${offset}`, { headers: bearer(session.token) });
     if (!Array.isArray(page)) throw new Error('名刺一覧を読み取れませんでした。');
     for (const card of page) {
+      if (isPendingName(card.name)) continue;
       cards.push({
-        id: 'server-' + card.id, name: card.name, company: card.company,
+        id: 'server-' + card.id, serverCardId: card.id, name: card.name, company: card.company,
+        department: card.department, jobTitle: card.job_title,
         email: card.email, phone: card.phone,
         lastMetOn: (card.captured_at ?? card.created_at).slice(0, 10),
         dateLabel: card.captured_at ? '撮影日' : '登録日',

@@ -3,11 +3,11 @@ import { useRef, useState } from 'react';
 
 type Phase = 'idle' | 'requesting' | 'starting' | 'ready' | 'capturing';
 
-export function useCardCamera() {
+export function useCardCamera(initialPhoto: string | null = null) {
   const cameraRef = useRef<CameraView>(null);
   const pending = useRef(false);
   const [phase, setPhase] = useState<Phase>('idle');
-  const [photoUri, setPhotoUri] = useState<string | null>(null);
+  const [photoUri, setPhotoUri] = useState<string | null>(initialPhoto);
   const [message, setMessage] = useState('');
 
   async function openCamera() {

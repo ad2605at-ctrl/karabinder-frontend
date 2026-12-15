@@ -1,4 +1,5 @@
 import { Directory, File, Paths } from 'expo-file-system';
+import { isCardInfo, type CardInfo } from './cardInfo';
 
 export type AudioClip = { uri: string; durationMillis: number };
 export type SavedRecord = {
@@ -9,6 +10,11 @@ export type SavedRecord = {
   photo: string | null;
   audio: { file: string; durationMillis: number }[];
   note?: string;
+  status?: 'draft';
+  storageKey?: string;
+  cardInfo?: CardInfo;
+  serverCardId?: number;
+  photoUploaded?: boolean;
 };
 
 function root(accountKey: string) {
@@ -20,12 +26,19 @@ export function recordFileUri(accountKey: string, id: string, name: string) {
   return new File(root(accountKey), id, name).uri;
 }
 
-async function readRecord(directory: Directory): Promise<SavedRecord> {
+export function savedMediaUri(accountKey: string, record: SavedRecord, name: string) {
+  return recordFileUri(accountKey, record.storageKey ?? record.id, name);
+}
+
+async function readRecord(directory: Directory, id = directory.name): Promise<SavedRecord> {
   const record = JSON.parse(await new File(directory, 'record.json').text()) as SavedRecord;
-  if (record.version !== 1 || record.id !== directory.name ||
+  if (record.version !== 1 || record.id !== id ||
       typeof record.capturedAt !== 'string' || typeof record.lastMetOn !== 'string' ||
       (record.photo !== null && record.photo !== 'photo.jpg') || !Array.isArray(record.audio) ||
-      (record.note !== undefined && typeof record.note !== 'string')) {
+      (record.note !== undefined && typeof record.note !== 'string') ||
+      (record.serverCardId !== undefined && (!Number.isSafeInteger(record.serverCardId) || record.serverCardId <= 0)) ||
+      (record.photoUploaded !== undefined && typeof record.photoUploaded !== 'boolean') ||
+      (record.cardInfo !== undefined && !isCardInfo(record.cardInfo))) {
     throw new Error('記録の形式を読み取れません。');
   }
   for (const clip of record.audio) {
@@ -35,7 +48,7 @@ async function readRecord(directory: Directory): Promise<SavedRecord> {
   }
   const files = record.audio.map(clip => clip.file);
   if (record.photo) files.push(record.photo);
-  if ((!files.length && !record.note?.trim()) || files.some(name => !new File(directory, name).exists)) {
+  if ((!files.length && !record.note?.trim() && !record.cardInfo?.name.trim()) || files.some(name => !new File(directory, name).exists)) {
     throw new Error('記録のファイルが見つかりません。');
   }
   return record;
@@ -47,11 +60,27 @@ export async function loadRecords(accountKey: string) {
   const records: SavedRecord[] = [];
   let unreadable = 0;
   for (const entry of directory.list()) {
-    if (!(entry instanceof Directory) || entry.name.startsWith('.pending-')) continue;
+    if (!(entry instanceof Directory) || entry.name.startsWith('.pending-') || entry.name === 'drafts') continue;
     try {
       records.push(await readRecord(entry));
     } catch {
       unreadable += 1;
+    }
+  }
+  const drafts = new Directory(directory, 'drafts');
+  if (drafts.exists) {
+    for (const entry of drafts.list()) {
+      if (!(entry instanceof Directory) || records.some(record => record.id === entry.name)) continue;
+      const revisions = entry.list().filter(item => item instanceof Directory && /^\d+$/.test(item.name))
+        .sort((a, b) => b.name.localeCompare(a.name));
+      if (!revisions.length) continue;
+      try {
+        const latest = revisions[0] as Directory;
+        const record = await readRecord(latest, entry.name);
+        records.push({ ...record, status: 'draft', storageKey: 'drafts/' + entry.name + '/' + latest.name });
+      } catch {
+        unreadable += 1;
+      }
     }
   }
   records.sort((a, b) => b.capturedAt.localeCompare(a.capturedAt));
@@ -60,20 +89,52 @@ export async function loadRecords(accountKey: string) {
 
 export async function saveRecord(
   accountKey: string, id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note = '',
+  cardInfo?: CardInfo, serverCardId?: number,
 ): Promise<SavedRecord> {
-  if (!/^[a-zA-Z0-9-]+$/.test(id) || (!photoUri && audio.length === 0 && !note.trim())) {
+  const directory = root(accountKey);
+  const saved = await writeRecord(directory, id, id, capturedAt, photoUri, audio, note, cardInfo, serverCardId);
+  // 完成版の公開後だけ、この登録の一時コピーを解放する。
+  const drafts = new Directory(directory, 'drafts', id);
+  try {
+    if (drafts.exists) drafts.delete();
+  } catch {
+    // 片付けが失敗しても完成版が優先される。
+  }
+  return saved;
+}
+
+let lastRevision = 0;
+export async function saveDraft(
+  accountKey: string, id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note: string,
+  cardInfo?: CardInfo, serverCardId?: number, photoUploaded?: boolean,
+): Promise<SavedRecord> {
+  if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('記録IDが不正です。');
+  const directory = new Directory(root(accountKey), 'drafts', id);
+  const previous = directory.exists
+    ? directory.list().filter(item => /^\d+$/.test(item.name)).map(item => Number(item.name)) : [];
+  lastRevision = Math.max(Date.now(), lastRevision + 1, ...previous.map(value => value + 1));
+  const revision = String(lastRevision);
+  const record = await writeRecord(directory, revision, id, capturedAt, photoUri, audio, note, cardInfo, serverCardId, photoUploaded);
+  return { ...record, status: 'draft', storageKey: 'drafts/' + id + '/' + revision };
+}
+
+async function writeRecord(
+  directory: Directory, key: string, id: string, capturedAt: Date,
+  photoUri: string | null, audio: AudioClip[], note: string, cardInfo?: CardInfo,
+  serverCardId?: number, photoUploaded?: boolean,
+): Promise<SavedRecord> {
+  if (!/^[a-zA-Z0-9-]+$/.test(id) || (!photoUri && audio.length === 0 && !note.trim() && !cardInfo?.name.trim())) {
     throw new Error('保存する写真または音声が必要です。');
   }
-  const directory = root(accountKey);
   directory.create({ intermediates: true, idempotent: true });
-  const destination = new Directory(directory, id);
-  if (destination.exists) return readRecord(destination);
-  const pending = new Directory(directory, '.pending-' + id);
+  const destination = new Directory(directory, key);
+  if (destination.exists) return readRecord(destination, id);
+  const pending = new Directory(directory, '.pending-' + key);
   // A retry replaces only this registration's incomplete copy.
   if (pending.exists) pending.delete();
   pending.create();
   const record: SavedRecord = {
-    version: 1, id, capturedAt: capturedAt.toISOString(), note,
+    version: 1, id, capturedAt: capturedAt.toISOString(), note, cardInfo, serverCardId, photoUploaded,
     lastMetOn: [
       capturedAt.getFullYear(), String(capturedAt.getMonth() + 1).padStart(2, '0'),
       String(capturedAt.getDate()).padStart(2, '0'),

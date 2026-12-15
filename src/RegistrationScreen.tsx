@@ -5,30 +5,96 @@ import { Image, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Te
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useCardCamera } from './useCardCamera';
 import { useConversationRecording } from './useConversationRecording';
-import { saveRecord, type AudioClip, type SavedRecord } from './records';
+import { saveDraft, saveRecord, savedMediaUri, type AudioClip, type SavedRecord } from './records';
+import { emptyCardInfo, type CardReader } from './cardInfo';
+import { confirmCard, readOcr, reserveCard, uploadPhoto } from './cardOcr';
+import { Unauthorized, type Session } from './session';
+import { CardInfoEditor } from './CardInfoEditor';
 
 function formatDuration(milliseconds: number) {
   const seconds = Math.floor(milliseconds / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-export function RegistrationScreen({ accountKey, onDone }: { accountKey: string; onDone: (record?: SavedRecord) => void }) {
+export function RegistrationScreen({ onDone, draft, session, expired }: {
+  onDone: (record?: SavedRecord) => void; draft?: SavedRecord; session: Session; expired: () => void;
+}) {
+  const { accountKey } = session;
   const registration = useRef<{ id: string; date: Date } | null>(null);
-  if (!registration.current) registration.current = { id: randomUUID(), date: new Date() };
-  const camera = useCardCamera();
-  const [note, setNote] = useState('');
+  if (!registration.current) registration.current = {
+    id: draft?.id ?? randomUUID(), date: draft ? new Date(draft.capturedAt) : new Date(),
+  };
+  const initialPhoto = draft?.photo ? savedMediaUri(accountKey, draft, draft.photo) : null;
+  const camera = useCardCamera(initialPhoto);
+  const serverId = useRef(draft?.serverCardId);
+  const uploaded = useRef(draft?.photoUploaded ? initialPhoto : null);
+  const [unsentPhoto, setUnsentPhoto] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState('');
+  const [note, setNote] = useState(draft?.note ?? '');
   const [memoOpen, setMemoOpen] = useState(false);
-  async function save(clips: AudioClip[]) {
-    if (!camera.photoUri && clips.length === 0 && !note.trim()) {
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [cardInfo, setCardInfo] = useState(draft?.cardInfo ?? emptyCardInfo);
+  const [reading, setReading] = useState(false);
+  async function save(clips: AudioClip[], action: 'done' | 'draft') {
+    if (!camera.photoUri && clips.length === 0 && !note.trim() && !cardInfo.name.trim()) {
       onDone();
       return;
     }
     const { id, date } = registration.current!;
-    const record = await saveRecord(accountKey, id, date, camera.photoUri, clips, note);
+    setSaveError('');
+    const cardId = serverId.current;
+    if (action === 'done' && cardId) {
+      if (!cardInfo.name.trim()) {
+        setSaveError('名刺情報で氏名を入力してください。未確定のまま下書きにも保存できます。');
+        return;
+      }
+      await snapshot(clips);
+      try {
+        if (camera.photoUri && uploaded.current !== camera.photoUri && unsentPhoto !== camera.photoUri) {
+          await uploadPhoto(session, cardId, camera.photoUri);
+          uploaded.current = camera.photoUri;
+        }
+        await confirmCard(session, cardId, cardInfo);
+      } catch (error) {
+        if (error instanceof Unauthorized) expired();
+        else setSaveError('名刺を確定できませんでした。入力内容を下書きに保存しました。接続と入力を確認し、もう一度「完了」を押してください。');
+        return;
+      }
+    }
+    const record = action === 'draft' ? await snapshot(clips)
+      : await saveRecord(accountKey, id, date, camera.photoUri, clips, note, cardInfo, cardId);
     onDone(record);
   }
-  const recording = useConversationRecording(save);
-  const cameraBusy = camera.phase === 'requesting' || camera.phase === 'capturing';
+  function snapshot(clips: AudioClip[]) {
+    const { id, date } = registration.current!;
+    return saveDraft(accountKey, id, date, camera.photoUri, clips, note, cardInfo, serverId.current,
+      !!camera.photoUri && uploaded.current === camera.photoUri);
+  }
+  const recording = useConversationRecording(save, draft?.audio.map(clip => ({
+    uri: savedMediaUri(accountKey, draft, clip.file), durationMillis: clip.durationMillis,
+  })));
+  const readCard: CardReader = async (uri, signal) => {
+    setSaveError('');
+    setUnsentPhoto(null);
+    try {
+      if (!serverId.current) {
+        const { id, date } = registration.current!;
+        await snapshot(recording.savedClips.current);
+        if (signal.aborted) throw new Error('読み取り中止');
+        serverId.current = await reserveCard(session, id, date, signal);
+        await snapshot(recording.savedClips.current);
+      }
+      if (signal.aborted) throw new Error('読み取り中止');
+      await uploadPhoto(session, serverId.current, uri, signal);
+      uploaded.current = uri;
+      return await readOcr(session, serverId.current, signal);
+    } catch (error) {
+      if (error instanceof Unauthorized) expired();
+      else if (serverId.current && !uploaded.current) setUnsentPhoto(uri);
+      throw error;
+    }
+  };
+  const cameraBusy = camera.phase === 'requesting' || camera.phase === 'capturing' || reading;
   const finish = () => {
     if (!cameraBusy) void recording.finish();
   };
@@ -43,7 +109,7 @@ export function RegistrationScreen({ accountKey, onDone }: { accountKey: string;
         <SafeAreaView style={styles.screen}>
           <KeyboardAvoidingView style={styles.page} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
             <View style={styles.header}>
-              <Text accessibilityRole="header" style={styles.title}>新規登録</Text>
+              <Text accessibilityRole="header" style={styles.title}>{draft ? '下書きを再開' : '新規登録'}</Text>
               <Pressable
                 accessibilityRole="button"
                 disabled={recording.busy || cameraBusy}
@@ -53,7 +119,10 @@ export function RegistrationScreen({ accountKey, onDone }: { accountKey: string;
                 <Text style={styles.doneLabel}>{recording.busy ? '処理中…' : '完了'}</Text>
               </Pressable>
             </View>
-            {memoOpen ? (
+            {infoOpen ? (
+              <CardInfoEditor value={cardInfo} onChange={setCardInfo} photoUri={camera.photoUri}
+                readCard={readCard} onBusy={setReading} disabled={recording.busy} />
+            ) : memoOpen ? (
               <TextInput
                 accessibilityLabel="会話のメモ"
                 placeholder="話した内容を入力"
@@ -100,12 +169,27 @@ export function RegistrationScreen({ accountKey, onDone }: { accountKey: string;
               )}
             </View>}
             <Pressable accessibilityRole="button" disabled={recording.busy || cameraBusy}
-              onPress={() => { camera.cancel(); setMemoOpen(open => !open); }} style={styles.more}>
+              onPress={() => { camera.cancel(); setInfoOpen(false); setMemoOpen(open => !open); }} style={styles.more}>
               <Text style={styles.mediaLabel}>{memoOpen ? '撮影画面に戻る' : 'メモ・その他'}</Text>
             </Pressable>
+            <Pressable accessibilityRole="button" disabled={recording.busy || cameraBusy}
+              onPress={() => { camera.cancel(); setMemoOpen(false); setInfoOpen(open => !open); }} style={styles.more}>
+              <Text style={styles.mediaLabel}>{infoOpen ? '名刺情報を確認して戻る' : '名刺情報'}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" disabled={recording.busy || cameraBusy}
+              onPress={recording.saveDraft} style={styles.more}>
+              <Text style={styles.mediaLabel}>下書き保存して戻る</Text>
+            </Pressable>
+            {!!draft?.audio.length && <Text style={styles.previewLabel}>保存済みの録音 {draft.audio.length}件</Text>}
             {camera.message !== '' && (
               <Text accessibilityRole="alert" style={styles.error}>{camera.message}</Text>
             )}
+            {unsentPhoto && unsentPhoto === camera.photoUri && (
+              <Text accessibilityRole="alert" style={styles.error}>
+                写真の送信を確認できませんでした。「写真から読み取る」で再送できます。「完了」では写真を再送せず入力内容を確定します。
+              </Text>
+            )}
+            {!!saveError && <Text accessibilityRole="alert" style={styles.error}>{saveError}</Text>}
             {recording.message !== '' && (
               <Text accessibilityRole="alert" style={styles.error}>{recording.message}</Text>
             )}
@@ -126,7 +210,7 @@ export function RegistrationScreen({ accountKey, onDone }: { accountKey: string;
               </Pressable>
               <Pressable
                 accessibilityRole="button"
-                disabled={shutterDisabled || recording.busy || memoOpen}
+                disabled={shutterDisabled || recording.busy || memoOpen || infoOpen}
                 onPress={camera.live ? camera.takePhoto : camera.openCamera}
                 style={({ pressed }) => [
                   styles.mediaButton, styles.cameraButton,

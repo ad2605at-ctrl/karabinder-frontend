@@ -44,7 +44,11 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     assert.equal(pathname, '/cards');
     assert.equal(searchParams.get('limit'), '100');
     if (rejectCards) return reply(401);
-    return reply(200, [{id: 1, name: who + '-server', company: null, created_at: '2026-12-10T09:00:00Z'}]);
+    return reply(200, [
+      {id: 1, name: who + '-server', company: null, created_at: '2026-12-10T09:00:00Z'},
+      {id: 2, name: '確定済み', created_at: '2026-12-10T09:00:00Z'},
+      {id: 3, name: '読み取り下書き-12345678-1234-1234-1234-123456789abc', created_at: '2026-12-10T09:00:00Z'},
+    ]);
   }
 
   function load(file) {
@@ -63,7 +67,10 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name === 'react-native-safe-area-context') return {SafeAreaView: 'SafeAreaView', SafeAreaProvider: 'SafeAreaProvider'};
       if (name.endsWith('/records')) return {loadRecords: async key => {
         scopeReads.push(key);
-        return {records: [{id: 'local', lastMetOn: '2026-12-10', note: key.endsWith('-1') ? 'Aの記録' : 'Bの記録'}], unreadable: 0};
+        return {records: [
+          {id: 'local', lastMetOn: '2026-12-10', note: key.endsWith('-1') ? 'Aの記録' : 'Bの記録'},
+          {id: 'linked', serverCardId: 2, lastMetOn: '2026-12-10', cardInfo: {name: '確定済み', company: ''}},
+        ], unreadable: 0};
       }};
       if (name.endsWith('Screen')) return {};
       if (name.endsWith('.png')) return 1;
@@ -71,7 +78,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       return load(relative + (name.endsWith('AccountGate') ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
-      URL, TypeError, Error, AbortController, setTimeout, clearTimeout});
+      URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});
     return output;
   }
   const App = load('App.tsx').default;
@@ -103,6 +110,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   assert(hasText('メールアドレスまたはパスワードが違います。'));
   await login('a@example.test', password);
   assert(cards().some(card => card.name === 'a-server'));
+  assert.equal(cards().filter(card => card.name === '確定済み').length, 1);
+  assert(!cards().some(card => card.name.startsWith('読み取り下書き-')));
   assert(cards().some(card => card.note === 'Aの記録'));
   assert(![...secure.values()].join('').includes(password));
   await restart();

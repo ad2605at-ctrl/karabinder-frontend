@@ -10,8 +10,12 @@ export type ContactCard = {
   thumbnail?: ImageSourcePropType;
   summary?: string | null;
   note?: string;
+  isDraft?: boolean;
   email?: string | null;
   phone?: string | null;
+  jobTitle?: string;
+  department?: string | null;
+  serverCardId?: number;
   isSample?: boolean;
 };
 

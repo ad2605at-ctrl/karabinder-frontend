@@ -4,15 +4,19 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
 import { sampleCards, type ContactCard } from './src/sampleCards';
+import { loadRecords, savedMediaUri, type SavedRecord } from './src/records';
 import { searchCards } from './src/cardSearch';
-import { loadRecords, recordFileUri, type SavedRecord } from './src/records';
 import { AccountGate } from './src/AccountGate';
 import { loadAccountCards, Unauthorized, type Session } from './src/session';
 
 function savedCard(accountKey: string, record: SavedRecord): ContactCard {
   return {
-    id: record.id, name: '氏名未登録', company: null, lastMetOn: record.lastMetOn,
-    thumbnail: record.photo ? { uri: recordFileUri(accountKey, record.id, record.photo) } : undefined,
+    id: record.id, name: record.cardInfo?.name.trim() || '氏名未登録',
+    company: record.cardInfo?.company.trim() || null, lastMetOn: record.lastMetOn,
+    email: record.cardInfo?.email, phone: record.cardInfo?.phone, jobTitle: record.cardInfo?.job_title,
+    department: record.cardInfo?.department,
+    thumbnail: record.photo ? { uri: savedMediaUri(accountKey, record, record.photo) } : undefined,
+    isDraft: record.status === 'draft',
     note: record.note,
   };
 }
@@ -30,6 +34,7 @@ function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) 
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
       <View style={styles.details}>
+        {card.isDraft && <Text style={styles.date}>下書き</Text>}
         <Text style={styles.date}>{card.dateLabel && card.dateLabel + '　'}{day}</Text>
         <Text style={styles.name}>{card.name}</Text>
         <Text style={styles.company}>{company}</Text>
@@ -52,6 +57,7 @@ function AccountList({ session, signOut, expired }: {
 }) {
   const [query, setQuery] = useState('');
   const [registrationOpen, setRegistrationOpen] = useState(false);
+  const [activeDraft, setActiveDraft] = useState<SavedRecord | undefined>();
   const [selectedCard, setSelectedCard] = useState<ContactCard | null>(null);
   const [records, setRecords] = useState<SavedRecord[]>([]);
   const [serverCards, setServerCards] = useState<ContactCard[]>([]);
@@ -80,14 +86,17 @@ function AccountList({ session, signOut, expired }: {
     void reloadRecords();
     return () => { generation.current++; };
   }, [reloadRecords]);
-  const cardsByLastMeeting = [...records.map(record => savedCard(session.accountKey, record)), ...serverCards, ...sampleCards]
+  const linked = new Set(records.map(record => record.serverCardId).filter(id => id !== undefined));
+  const remoteOnly = serverCards.filter(card => !card.serverCardId || !linked.has(card.serverCardId));
+  const cardsByLastMeeting = [...records.map(record => savedCard(session.accountKey, record)), ...remoteOnly, ...sampleCards]
     .sort((a, b) => b.lastMetOn.localeCompare(a.lastMetOn));
   const closeRegistration = (record?: SavedRecord) => {
     if (record) {
       setRecords(current => [record, ...current.filter(item => item.id !== record.id)]);
-      setNotice('保存しました');
+      setNotice(record.status === 'draft' ? '下書きを保存しました' : '保存しました');
     }
     setRegistrationOpen(false);
+    setActiveDraft(undefined);
   };
 
   return (
@@ -126,7 +135,14 @@ function AccountList({ session, signOut, expired }: {
             data={searchCards(cardsByLastMeeting, query)}
             keyboardShouldPersistTaps="handled"
             keyExtractor={(card) => String(card.id)}
-            renderItem={({ item }) => <CardRow card={item} onPress={() => setSelectedCard(item)} />}
+            renderItem={({ item }) => <CardRow card={item} onPress={() => {
+              if (item.isDraft) {
+                setActiveDraft(records.find(record => record.id === item.id));
+                setRegistrationOpen(true);
+              } else {
+                setSelectedCard(item);
+              }
+            }} />}
             ListEmptyComponent={loading ? undefined : (
               <Text accessibilityLiveRegion="polite" style={styles.empty}>
                 {cardsByLastMeeting.length ? '一致する名刺がありません' : '登録された名刺はまだありません'}
@@ -145,7 +161,7 @@ function AccountList({ session, signOut, expired }: {
           </View>
         </View>
       </SafeAreaView>
-      {registrationOpen && <RegistrationScreen accountKey={session.accountKey} onDone={closeRegistration} />}
+      {registrationOpen && <RegistrationScreen draft={activeDraft} session={session} expired={expired} onDone={closeRegistration} />}
       {selectedCard && (
         <CardDetailScreen key={selectedCard.id} card={selectedCard} onBack={() => setSelectedCard(null)} />
       )}
