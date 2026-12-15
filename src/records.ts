@@ -1,5 +1,5 @@
 import { Directory, File, Paths } from 'expo-file-system';
-import { isCardInfo, type CardInfo } from './cardInfo';
+import { emptyCardInfo, isCardInfo, normalizeIndustry, type CardInfo } from './cardInfo';
 
 export type AudioClip = { uri: string; durationMillis: number };
 export type SavedRecord = {
@@ -58,7 +58,42 @@ async function readRecord(directory: Directory, id = directory.name): Promise<Sa
       files.some(name => !new File(directory, name).exists)) {
     throw new Error('記録のファイルが見つかりません。');
   }
+  if (!record.serverCardId && !record.status) {
+    const latest = industryFiles(directory)[0];
+    if (latest) {
+      const industry = JSON.parse(await latest.text());
+      if (typeof industry !== 'string') throw new Error('業界の形式を読み取れません。');
+      record.cardInfo = { ...(record.cardInfo ?? emptyCardInfo), industry };
+    }
+  }
   return record;
+}
+
+function industryFiles(directory: Directory) {
+  return directory.list().filter((file): file is File => file instanceof File && /^industry-\d+\.json$/.test(file.name))
+    .sort((a, b) => industryRevision(b) - industryRevision(a));
+}
+
+function industryRevision(file: File) {
+  return Number(file.name.slice('industry-'.length, -'.json'.length));
+}
+
+// 写真・録音・元の記録には触れず、書き込みが完了した業界だけを公開する。
+export async function updateLocalIndustry(accountKey: string, id: string, value: string): Promise<SavedRecord> {
+  if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('記録IDが不正です。');
+  const directory = new Directory(root(accountKey), id);
+  const record = await readRecord(directory);
+  if (record.serverCardId || record.status) throw new Error('端末内の確定済み名刺ではありません。');
+  const industry = normalizeIndustry(value);
+  const previous = industryFiles(directory);
+  const revision = previous.length ? industryRevision(previous[0]) + 1 : 1;
+  const pending = new File(directory, '.pending-industry');
+  await pending.write(JSON.stringify(industry));
+  await pending.move(new File(directory, 'industry-' + revision + '.json'));
+  for (const file of previous) {
+    try { file.delete(); } catch { /* 古い版が残っても最新の版を優先する。 */ }
+  }
+  return { ...record, cardInfo: { ...(record.cardInfo ?? emptyCardInfo), industry } };
 }
 
 export async function loadRecords(accountKey: string) {

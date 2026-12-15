@@ -1,7 +1,7 @@
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import type { ContactCard } from './sampleCards';
-import { isPendingName } from './cardInfo';
+import { isPendingName, normalizeIndustry } from './cardInfo';
 
 export type Session = {
   token: string;
@@ -99,6 +99,7 @@ export async function forgetSession() {
 }
 
 export type CardHistory = {
+  industry: string;
   conversations: { id: number; met_at: string; event_name?: string | null; summary?: string | null }[];
   notes: { id: number; body: string }[];
 };
@@ -108,7 +109,16 @@ export async function loadCardHistory(session: Session, id: number, signal: Abor
   if (detail.id !== id || !Array.isArray(detail.conversations) || !Array.isArray(detail.notes)) {
     throw new Error('名刺の履歴を読み取れませんでした。');
   }
-  return { conversations: detail.conversations, notes: detail.notes };
+  return { industry: normalizeIndustry(detail.industry), conversations: detail.conversations, notes: detail.notes };
+}
+
+export async function updateCardIndustry(session: Session, id: number, value: string) {
+  const industry = normalizeIndustry(value) || null;
+  const card = await request('/cards/' + id, {
+    method: 'PATCH', headers: { ...bearer(session.token), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ industry }),
+  });
+  if (card.id !== id || card.industry !== industry) throw new Error('業界の保存を確認できませんでした。');
 }
 
 export async function loadAccountCards(session: Session): Promise<ContactCard[]> {

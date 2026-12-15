@@ -19,6 +19,7 @@ export type ContactCard = {
   phone?: string | null;
   jobTitle?: string;
   department?: string | null;
+  industry?: string;
   serverCardId?: number;
   isSample?: boolean;
 };

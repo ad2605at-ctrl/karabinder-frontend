@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { isCardInfo, type CardInfo, type CardReader } from './cardInfo';
+import { isCardInfo, normalizeIndustry, type CardInfo, type CardReader } from './cardInfo';
+import { IndustryChoices } from './IndustryChoices';
 
 const fields: { key: keyof CardInfo; label: string }[] = [
   { key: 'name', label: '氏名' }, { key: 'company', label: '会社名' },
@@ -16,6 +17,7 @@ export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, 
 }) {
   const [message, setMessage] = useState('');
   const [reading, setReading] = useState(false);
+  const [industryOpen, setIndustryOpen] = useState(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => {
     request.current?.abort();
@@ -79,6 +81,14 @@ export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, 
             style={styles.input} />
         </View>
       ))}
+      <Text>業界</Text>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: industryOpen }}
+        disabled={disabled || reading} onPress={() => setIndustryOpen(open => !open)} style={styles.industry}>
+        <Text style={styles.industryName}>{normalizeIndustry(value.industry) || '未設定'}</Text>
+        <Text style={styles.notice}>{industryOpen ? '閉じる' : '業界を選択'}</Text>
+      </Pressable>
+      {industryOpen && <IndustryChoices value={value.industry ?? ''} disabled={disabled || reading}
+        onChange={industry => onChange({ ...value, industry })} />}
       {children}
     </ScrollView>
   );
@@ -88,6 +98,8 @@ const styles = StyleSheet.create({
   content: { padding: 12, gap: 12 },
   photo: { width: '100%', height: 160, backgroundColor: '#e2e8e0' },
   field: { gap: 6 },
+  industry: { flexDirection: 'row', minHeight: 48, alignItems: 'center', gap: 12 },
+  industryName: { flex: 1, fontSize: 17, color: '#172f28' },
   notice: { color: '#205c4a', fontWeight: '600' },
   input: { minHeight: 48, fontSize: 17, padding: 10, borderWidth: 1, borderColor: '#87988c', borderRadius: 8 },
   button: { minHeight: 44, alignItems: 'center', justifyContent: 'center', backgroundColor: '#e2e8e0', borderRadius: 8 },

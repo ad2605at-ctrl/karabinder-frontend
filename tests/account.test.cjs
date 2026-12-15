@@ -20,6 +20,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const env = { EXPO_PUBLIC_API_URL: 'https://api.example.test' };
   const password = 'テスト +&=pass';
   let offline = false, rejectMe = false, rejectCards = false;
+  let industry = '製造';
+  const edits = [];
   const scopeReads = [];
   const modules = new Map();
   const native = { StyleSheet: {create: value => value}, AppState: {addEventListener: () => ({remove() {}})} };
@@ -43,7 +45,13 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     if (pathname === '/users/me') return rejectMe ? reply(401) : reply(200, {id: who === 'a' ? 1 : 2, email: who + '@example.test'});
     if (pathname === '/cards/4') {
       assert.equal(who, 'a');
-      return reply(200, {id: 4, conversations: [{id: 21, met_at: '2026-11-01T08:00:00Z', summary: '初回の要約'}],
+      if (options.method === 'PATCH') {
+        const body = JSON.parse(options.body);
+        edits.push(body);
+        industry = body.industry;
+        return reply(200, {id: 4, industry});
+      }
+      return reply(200, {id: 4, industry, conversations: [{id: 21, met_at: '2026-11-01T08:00:00Z', summary: '初回の要約'}],
         notes: [{id: 31, body: '初回のメモ'}]});
     }
     assert.equal(pathname, '/cards');
@@ -71,7 +79,14 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
         digestStringAsync: async (algorithm, value) => createHash(algorithm).update(value).digest('hex')};
       if (name === 'react-native') return native;
       if (name === 'react-native-safe-area-context') return {SafeAreaView: 'SafeAreaView', SafeAreaProvider: 'SafeAreaProvider'};
-      if (name.endsWith('/records')) return {loadRecords: async key => {
+      if (name.endsWith('/records')) return {
+        updateLocalIndustry: async (key, id, value) => {
+          assert(key.endsWith('-1'));
+          assert.equal(id, 'second');
+          return {id, personId: 'server-4', lastMetOn: '2026-12-14', note: '再会のメモ',
+            cardInfo: {name: '現在の氏名', company: '新会社', industry: value}};
+        },
+        loadRecords: async key => {
         scopeReads.push(key);
         return {records: [
           {id: 'local', lastMetOn: '2026-12-10', note: key.endsWith('-1') ? 'Aの記録' : 'Bの記録'},
@@ -83,7 +98,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
-      return load(relative + (/AccountGate|CardDetailScreen/.test(name) ? '.tsx' : '.ts'));
+      return load(relative + (/AccountGate|CardDetailScreen|IndustryChoices/.test(name) ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
       URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});
@@ -164,9 +179,43 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const row = ui.root.findByType('FlatList').props.renderItem({item: group});
   await act(async () => { row.props.onPress(); });
   assert(hasText('再会のメモ'));
+  await t.test('local industry saves to the displayed card, not the person ID', async () => {
+    await press('業界を変更');
+    await press('教育');
+    await press('業界を保存');
+    assert(hasText('教育'));
+    assert.equal(edits.length, 0);
+  });
   await press('開く');
   assert(hasText('初回のメモ') && hasText('初回の要約'));
   assert(!hasText('再会のメモ'));
+  await t.test('industry changes only the selected server card, supports cancel, retry and clearing', async () => {
+    assert(hasText('製造'));
+    await press('業界を変更');
+    await press('金融・保険');
+    await press('キャンセル');
+    assert(hasText('製造'));
+    assert.equal(edits.length, 0);
+    await press('業界を変更');
+    await press('IT・通信');
+    offline = true;
+    await press('業界を保存');
+    assert(hasText('業界を保存できませんでした。もう一度「業界を保存」を押してください。'));
+    assert.equal(ui.root.findByProps({accessibilityLabel:'業界名'}).props.value, 'IT・通信');
+    offline = false;
+    await press('業界を保存');
+    assert.deepEqual(edits, [{industry: 'IT・通信'}]);
+    assert(hasText('IT・通信') && hasText('初回の要約'));
+    await press('開く');
+    assert(hasText('教育'));
+    await press('開く');
+    assert(hasText('IT・通信'));
+    await press('業界を変更');
+    await press('未設定');
+    await press('業界を保存');
+    assert.deepEqual(edits.at(-1), {industry: null});
+    assert(hasText('未設定'));
+  });
   await press('開く');
   assert(hasText('再会のメモ') && !hasText('初回のメモ'));
   await press('戻る');
