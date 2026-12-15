@@ -6,6 +6,7 @@ export type ContactCard = {
   company: string | null;
   // A calendar day in YYYY-MM-DD format, independent of when the card was photographed.
   lastMetOn: string;
+  dateLabel?: string;
   thumbnail?: ImageSourcePropType;
   summary?: string | null;
   note?: string;

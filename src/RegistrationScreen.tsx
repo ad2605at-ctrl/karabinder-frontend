@@ -12,7 +12,7 @@ function formatDuration(milliseconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-export function RegistrationScreen({ onDone }: { onDone: (record?: SavedRecord) => void }) {
+export function RegistrationScreen({ accountKey, onDone }: { accountKey: string; onDone: (record?: SavedRecord) => void }) {
   const registration = useRef<{ id: string; date: Date } | null>(null);
   if (!registration.current) registration.current = { id: randomUUID(), date: new Date() };
   const camera = useCardCamera();
@@ -24,7 +24,7 @@ export function RegistrationScreen({ onDone }: { onDone: (record?: SavedRecord) 
       return;
     }
     const { id, date } = registration.current!;
-    const record = await saveRecord(id, date, camera.photoUri, clips, note);
+    const record = await saveRecord(accountKey, id, date, camera.photoUri, clips, note);
     onDone(record);
   }
   const recording = useConversationRecording(save);

@@ -11,12 +11,13 @@ export type SavedRecord = {
   note?: string;
 };
 
-function root() {
-  return new Directory(Paths.document, 'karabinder-records');
+function root(accountKey: string) {
+  if (!/^[a-zA-Z0-9-]+$/.test(accountKey)) throw new Error('アカウントIDが不正です。');
+  return new Directory(Paths.document, 'karabinder-accounts', accountKey, 'records');
 }
 
-export function recordFileUri(id: string, name: string) {
-  return new File(root(), id, name).uri;
+export function recordFileUri(accountKey: string, id: string, name: string) {
+  return new File(root(accountKey), id, name).uri;
 }
 
 async function readRecord(directory: Directory): Promise<SavedRecord> {
@@ -40,8 +41,8 @@ async function readRecord(directory: Directory): Promise<SavedRecord> {
   return record;
 }
 
-export async function loadRecords() {
-  const directory = root();
+export async function loadRecords(accountKey: string) {
+  const directory = root(accountKey);
   if (!directory.exists) return { records: [] as SavedRecord[], unreadable: 0 };
   const records: SavedRecord[] = [];
   let unreadable = 0;
@@ -58,12 +59,12 @@ export async function loadRecords() {
 }
 
 export async function saveRecord(
-  id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note = '',
+  accountKey: string, id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note = '',
 ): Promise<SavedRecord> {
   if (!/^[a-zA-Z0-9-]+$/.test(id) || (!photoUri && audio.length === 0 && !note.trim())) {
     throw new Error('保存する写真または音声が必要です。');
   }
-  const directory = root();
+  const directory = root(accountKey);
   directory.create({ intermediates: true, idempotent: true });
   const destination = new Directory(directory, id);
   if (destination.exists) return readRecord(destination);
