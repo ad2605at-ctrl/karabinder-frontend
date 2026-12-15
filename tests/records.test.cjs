@@ -44,13 +44,19 @@ function setup(t) {
   const exports = {};
   const source = fs.readFileSync(path.join(__dirname, '../src/records.ts'), 'utf8');
   const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  function load() {
+  function load(accountKey = 'test-1') {
     const output = {};
     const info = {};
     const infoSource = fs.readFileSync(path.join(__dirname, '../src/cardInfo.ts'), 'utf8');
     vm.runInNewContext(ts.transpileModule(infoSource, {compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText, {exports:info});
     vm.runInNewContext(js, { exports: output, require: name => name === './cardInfo' ? info : ({ Directory, File, Paths: { document: base } }) });
-    return output;
+    return {
+      loadRecords: () => output.loadRecords(accountKey),
+      saveDraft: (...args) => output.saveDraft(accountKey, ...args),
+      savedMediaUri: (...args) => output.savedMediaUri(accountKey, ...args),
+      saveRecord: (...args) => output.saveRecord(accountKey, ...args),
+      recordFileUri: (...args) => output.recordFileUri(accountKey, ...args),
+    };
   }
   Object.assign(exports, load());
   const photo = path.join(base, 'source.jpg'), audio = path.join(base, 'source.m4a');
@@ -61,12 +67,21 @@ function setup(t) {
 
 const date = new Date(2026, 11, 7, 23, 59);
 test('corrected card information is preserved through draft and completion', async t => {
-  const {store,load} = setup(t);
-  const info = {name:'訂正した氏名',company:'会社',job_title:'役職',email:'test@example.com',phone:'000'};
-  await store.saveDraft('info',date,null,[],'',info);
-  assert.equal((await load().loadRecords()).records[0].cardInfo.email,info.email);
-  await store.saveRecord('info',date,null,[],'',{...info,name:'確定した氏名'});
-  assert.equal((await load().loadRecords()).records[0].cardInfo.name,'確定した氏名');
+  const {store,load,photo} = setup(t);
+  const info = {name:'訂正した氏名',company:'会社',department:'営業部',job_title:'役職',email:'test@example.com',phone:'000'};
+  await store.saveDraft('info',date,photo,[],'',info,17,true);
+  const draft = (await load().loadRecords()).records[0];
+  assert.equal(draft.cardInfo.email,info.email);
+  assert.equal(draft.serverCardId,17);
+  assert.equal(draft.photoUploaded,true);
+  const uri = store.savedMediaUri(draft, draft.photo);
+  await store.saveRecord('info',date,uri,[],'',{...info,name:'確定した氏名'},draft.serverCardId);
+  const [done] = (await load().loadRecords()).records;
+  assert.equal(done.cardInfo.name,'確定した氏名');
+  assert.equal(done.cardInfo.department,'営業部');
+  assert.equal(done.serverCardId,17);
+  assert(!fs.existsSync(uri));
+  assert(fs.existsSync(store.savedMediaUri(done, done.photo)));
 });
 test('draft reload, failed update, retry and completion preserve one logical record', async t => {
   const { store, load, photo, clips, fail } = setup(t);
@@ -87,6 +102,20 @@ test('draft reload, failed update, retry and completion preserve one logical rec
   assert.equal(done.length, 1);
   assert.equal(done[0].status, undefined);
   assert.equal(done[0].note, '完了');
+});
+test('accounts isolate records and media, including identical record IDs and unowned legacy files', async t => {
+  const {load, base, photo, clips} = setup(t);
+  const a = load('test-1'), b = load('test-2');
+  await a.saveRecord('same', date, photo, clips, 'Aのメモ');
+  const legacy = path.join(base, 'karabinder-records', 'same');
+  fs.mkdirSync(legacy, {recursive: true});
+  fs.cpSync(path.dirname(a.recordFileUri('same', 'record.json')), legacy, {recursive: true});
+  assert.equal((await b.loadRecords()).records.length, 0);
+  await b.saveRecord('same', date, null, [], 'Bのメモ');
+  assert.equal((await load('test-1').loadRecords()).records[0].note, 'Aのメモ');
+  assert.equal((await load('test-2').loadRecords()).records[0].note, 'Bのメモ');
+  assert.equal(fs.existsSync(b.recordFileUri('same', 'photo.jpg')), false);
+  assert.equal(fs.existsSync(path.join(legacy, 'record.json')), true);
 });
 test('memo-only survives reload and whitespace-only is rejected', async t => {
   const { store, load } = setup(t);
@@ -135,7 +164,7 @@ test('unreadable record is reported while other records remain available', async
   const { store, base, photo } = setup(t);
   await store.saveRecord('good', date, photo, []);
   await store.saveRecord('bad', date, photo, []);
-  fs.writeFileSync(path.join(base, 'karabinder-records/bad/record.json'), '{');
+  fs.writeFileSync(store.recordFileUri('bad', 'record.json'), '{');
   const result = await store.loadRecords();
   assert.equal(result.unreadable, 1);
   assert.equal(result.records.length, 1);

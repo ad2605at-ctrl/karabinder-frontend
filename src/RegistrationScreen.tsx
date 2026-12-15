@@ -7,6 +7,8 @@ import { useCardCamera } from './useCardCamera';
 import { useConversationRecording } from './useConversationRecording';
 import { saveDraft, saveRecord, savedMediaUri, type AudioClip, type SavedRecord } from './records';
 import { emptyCardInfo, type CardReader } from './cardInfo';
+import { confirmCard, readOcr, reserveCard, uploadPhoto } from './cardOcr';
+import { Unauthorized, type Session } from './session';
 import { CardInfoEditor } from './CardInfoEditor';
 
 function formatDuration(milliseconds: number) {
@@ -14,14 +16,20 @@ function formatDuration(milliseconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-export function RegistrationScreen({ onDone, draft, readCard }: {
-  onDone: (record?: SavedRecord) => void; draft?: SavedRecord; readCard?: CardReader;
+export function RegistrationScreen({ onDone, draft, session, expired }: {
+  onDone: (record?: SavedRecord) => void; draft?: SavedRecord; session: Session; expired: () => void;
 }) {
+  const { accountKey } = session;
   const registration = useRef<{ id: string; date: Date } | null>(null);
   if (!registration.current) registration.current = {
     id: draft?.id ?? randomUUID(), date: draft ? new Date(draft.capturedAt) : new Date(),
   };
-  const camera = useCardCamera(draft?.photo ? savedMediaUri(draft, draft.photo) : null);
+  const initialPhoto = draft?.photo ? savedMediaUri(accountKey, draft, draft.photo) : null;
+  const camera = useCardCamera(initialPhoto);
+  const serverId = useRef(draft?.serverCardId);
+  const uploaded = useRef(draft?.photoUploaded ? initialPhoto : null);
+  const [unsentPhoto, setUnsentPhoto] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState('');
   const [note, setNote] = useState(draft?.note ?? '');
   const [memoOpen, setMemoOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -33,13 +41,59 @@ export function RegistrationScreen({ onDone, draft, readCard }: {
       return;
     }
     const { id, date } = registration.current!;
-    const persist = action === 'draft' ? saveDraft : saveRecord;
-    const record = await persist(id, date, camera.photoUri, clips, note, cardInfo);
+    setSaveError('');
+    const cardId = serverId.current;
+    if (action === 'done' && cardId) {
+      if (!cardInfo.name.trim()) {
+        setSaveError('名刺情報で氏名を入力してください。未確定のまま下書きにも保存できます。');
+        return;
+      }
+      await snapshot(clips);
+      try {
+        if (camera.photoUri && uploaded.current !== camera.photoUri && unsentPhoto !== camera.photoUri) {
+          await uploadPhoto(session, cardId, camera.photoUri);
+          uploaded.current = camera.photoUri;
+        }
+        await confirmCard(session, cardId, cardInfo);
+      } catch (error) {
+        if (error instanceof Unauthorized) expired();
+        else setSaveError('名刺を確定できませんでした。入力内容を下書きに保存しました。接続と入力を確認し、もう一度「完了」を押してください。');
+        return;
+      }
+    }
+    const record = action === 'draft' ? await snapshot(clips)
+      : await saveRecord(accountKey, id, date, camera.photoUri, clips, note, cardInfo, cardId);
     onDone(record);
   }
+  function snapshot(clips: AudioClip[]) {
+    const { id, date } = registration.current!;
+    return saveDraft(accountKey, id, date, camera.photoUri, clips, note, cardInfo, serverId.current,
+      !!camera.photoUri && uploaded.current === camera.photoUri);
+  }
   const recording = useConversationRecording(save, draft?.audio.map(clip => ({
-    uri: savedMediaUri(draft, clip.file), durationMillis: clip.durationMillis,
+    uri: savedMediaUri(accountKey, draft, clip.file), durationMillis: clip.durationMillis,
   })));
+  const readCard: CardReader = async (uri, signal) => {
+    setSaveError('');
+    setUnsentPhoto(null);
+    try {
+      if (!serverId.current) {
+        const { id, date } = registration.current!;
+        await snapshot(recording.savedClips.current);
+        if (signal.aborted) throw new Error('読み取り中止');
+        serverId.current = await reserveCard(session, id, date, signal);
+        await snapshot(recording.savedClips.current);
+      }
+      if (signal.aborted) throw new Error('読み取り中止');
+      await uploadPhoto(session, serverId.current, uri, signal);
+      uploaded.current = uri;
+      return await readOcr(session, serverId.current, signal);
+    } catch (error) {
+      if (error instanceof Unauthorized) expired();
+      else if (serverId.current && !uploaded.current) setUnsentPhoto(uri);
+      throw error;
+    }
+  };
   const cameraBusy = camera.phase === 'requesting' || camera.phase === 'capturing' || reading;
   const finish = () => {
     if (!cameraBusy) void recording.finish();
@@ -130,6 +184,12 @@ export function RegistrationScreen({ onDone, draft, readCard }: {
             {camera.message !== '' && (
               <Text accessibilityRole="alert" style={styles.error}>{camera.message}</Text>
             )}
+            {unsentPhoto && unsentPhoto === camera.photoUri && (
+              <Text accessibilityRole="alert" style={styles.error}>
+                写真の送信を確認できませんでした。「写真から読み取る」で再送できます。「完了」では写真を再送せず入力内容を確定します。
+              </Text>
+            )}
+            {!!saveError && <Text accessibilityRole="alert" style={styles.error}>{saveError}</Text>}
             {recording.message !== '' && (
               <Text accessibilityRole="alert" style={styles.error}>{recording.message}</Text>
             )}

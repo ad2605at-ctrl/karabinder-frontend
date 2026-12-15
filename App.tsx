@@ -1,17 +1,21 @@
-import { useEffect, useState } from 'react';
-import { FlatList, Image, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { FlatList, Image, Pressable, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
 import { sampleCards, type ContactCard } from './src/sampleCards';
 import { loadRecords, savedMediaUri, type SavedRecord } from './src/records';
+import { searchCards } from './src/cardSearch';
+import { AccountGate } from './src/AccountGate';
+import { loadAccountCards, Unauthorized, type Session } from './src/session';
 
-function savedCard(record: SavedRecord): ContactCard {
+function savedCard(accountKey: string, record: SavedRecord): ContactCard {
   return {
     id: record.id, name: record.cardInfo?.name.trim() || '氏名未登録',
     company: record.cardInfo?.company.trim() || null, lastMetOn: record.lastMetOn,
     email: record.cardInfo?.email, phone: record.cardInfo?.phone, jobTitle: record.cardInfo?.job_title,
-    thumbnail: record.photo ? { uri: savedMediaUri(record, record.photo) } : undefined,
+    department: record.cardInfo?.department,
+    thumbnail: record.photo ? { uri: savedMediaUri(accountKey, record, record.photo) } : undefined,
     isDraft: record.status === 'draft',
     note: record.note,
   };
@@ -24,14 +28,14 @@ function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) 
     <Pressable
       accessible
       accessibilityRole="button"
-      accessibilityLabel={`${card.name}、${company}、最後に会った日 ${day}`}
+      accessibilityLabel={`${card.name}、${company}、${card.dateLabel ?? '最後に会った日'} ${day}`}
       accessibilityHint="名刺の詳細を開きます"
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
       <View style={styles.details}>
         {card.isDraft && <Text style={styles.date}>下書き</Text>}
-        <Text style={styles.date}>{day}</Text>
+        <Text style={styles.date}>{card.dateLabel && card.dateLabel + '　'}{day}</Text>
         <Text style={styles.name}>{card.name}</Text>
         <Text style={styles.company}>{company}</Text>
       </View>
@@ -43,28 +47,48 @@ function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) 
 }
 
 export default function App() {
+  return <SafeAreaProvider><AccountGate>{(session, signOut, expired) =>
+    <AccountList key={session.accountKey} session={session} signOut={signOut} expired={expired} />
+  }</AccountGate></SafeAreaProvider>;
+}
+
+function AccountList({ session, signOut, expired }: {
+  session: Session; signOut: () => void; expired: () => void;
+}) {
+  const [query, setQuery] = useState('');
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const [activeDraft, setActiveDraft] = useState<SavedRecord | undefined>();
   const [selectedCard, setSelectedCard] = useState<ContactCard | null>(null);
   const [records, setRecords] = useState<SavedRecord[]>([]);
+  const [serverCards, setServerCards] = useState<ContactCard[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
-  async function reloadRecords() {
+  const generation = useRef(0);
+  const reloadRecords = useCallback(async () => {
+    const current = ++generation.current;
     setLoading(true);
     setLoadError('');
-    try {
-      const result = await loadRecords();
-      setRecords(result.records);
-      if (result.unreadable) setLoadError('一部の記録を読み込めませんでした。');
-    } catch {
-      setLoadError('記録を読み込めませんでした。もう一度お試しください。');
-    } finally {
-      setLoading(false);
-    }
-  }
-  useEffect(() => { void reloadRecords(); }, []);
-  const cardsByLastMeeting = [...records.map(savedCard), ...sampleCards]
+    const [local, remote] = await Promise.allSettled([loadRecords(session.accountKey), loadAccountCards(session)]);
+    if (current !== generation.current) return;
+    if (remote.status === 'rejected' && remote.reason instanceof Unauthorized) { expired(); return; }
+    const errors: string[] = [];
+    if (local.status === 'fulfilled') {
+      setRecords(local.value.records);
+      if (local.value.unreadable) errors.push('一部の記録を読み込めませんでした。');
+    } else errors.push('端末の記録を読み込めませんでした。');
+    if (remote.status === 'fulfilled') setServerCards(remote.value);
+    else errors.push('サーバーの名刺を取得できませんでした。');
+    setLoadError(errors.join(' '));
+    setLoading(false);
+  }, [session, expired]);
+  useEffect(() => {
+    void reloadRecords();
+    return () => { generation.current++; };
+  }, [reloadRecords]);
+  const linked = new Set(records.map(record => record.serverCardId).filter(id => id !== undefined));
+  const remoteOnly = serverCards.filter(card => !card.serverCardId || !linked.has(card.serverCardId));
+  const cardsByLastMeeting = [...records.map(record => savedCard(session.accountKey, record)), ...remoteOnly, ...sampleCards]
     .sort((a, b) => b.lastMetOn.localeCompare(a.lastMetOn));
   const closeRegistration = (record?: SavedRecord) => {
     if (record) {
@@ -76,11 +100,27 @@ export default function App() {
   };
 
   return (
-    <SafeAreaProvider>
+    <>
       <SafeAreaView style={styles.screen}>
         <StatusBar barStyle="dark-content" />
         <View style={styles.page}>
+          <View style={styles.account}>
+            <Text numberOfLines={1} style={styles.accountEmail}>{session.email}</Text>
+            <Pressable accessibilityRole="button" onPress={signOut} style={styles.retry}><Text>サインアウト</Text></Pressable>
+          </View>
           <Text accessibilityRole="header" style={styles.title}>名刺一覧</Text>
+          <TextInput
+            accessibilityLabel="氏名・会社名で検索"
+            placeholder="氏名・会社名で検索"
+            placeholderTextColor="#4f655a"
+            value={query}
+            onChangeText={setQuery}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+            clearButtonMode="while-editing"
+            style={styles.search}
+          />
           {loading && <Text>読み込み中…</Text>}
           {notice !== '' && <Text accessibilityLiveRegion="polite">{notice}</Text>}
           {loadError !== '' && (
@@ -92,7 +132,8 @@ export default function App() {
             </View>
           )}
           <FlatList
-            data={cardsByLastMeeting}
+            data={searchCards(cardsByLastMeeting, query)}
+            keyboardShouldPersistTaps="handled"
             keyExtractor={(card) => String(card.id)}
             renderItem={({ item }) => <CardRow card={item} onPress={() => {
               if (item.isDraft) {
@@ -102,7 +143,11 @@ export default function App() {
                 setSelectedCard(item);
               }
             }} />}
-            ListEmptyComponent={<Text style={styles.empty}>登録された名刺はまだありません</Text>}
+            ListEmptyComponent={loading ? undefined : (
+              <Text accessibilityLiveRegion="polite" style={styles.empty}>
+                {cardsByLastMeeting.length ? '一致する名刺がありません' : '登録された名刺はまだありません'}
+              </Text>
+            )}
           />
           <View style={styles.footer}>
             <Pressable
@@ -116,15 +161,17 @@ export default function App() {
           </View>
         </View>
       </SafeAreaView>
-      {registrationOpen && <RegistrationScreen draft={activeDraft} onDone={closeRegistration} />}
+      {registrationOpen && <RegistrationScreen draft={activeDraft} session={session} expired={expired} onDone={closeRegistration} />}
       {selectedCard && (
         <CardDetailScreen key={selectedCard.id} card={selectedCard} onBack={() => setSelectedCard(null)} />
       )}
-    </SafeAreaProvider>
+    </>
   );
 }
 
 const styles = StyleSheet.create({
+  account: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  accountEmail: { flex: 1, color: '#4f655a' },
   retry: { minHeight: 44, justifyContent: 'center' },
   screen: {
     flex: 1,
@@ -145,6 +192,11 @@ const styles = StyleSheet.create({
     fontSize: 30,
     fontWeight: '700',
     color: '#172f28',
+  },
+  search: {
+    minHeight: 48, marginVertical: 12, paddingHorizontal: 14,
+    borderWidth: 1, borderColor: '#85988a', borderRadius: 8,
+    backgroundColor: '#ffffff', color: '#172f28', fontSize: 16,
   },
   row: {
     flexDirection: 'row',

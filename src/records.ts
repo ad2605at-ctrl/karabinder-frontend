@@ -13,18 +13,21 @@ export type SavedRecord = {
   status?: 'draft';
   storageKey?: string;
   cardInfo?: CardInfo;
+  serverCardId?: number;
+  photoUploaded?: boolean;
 };
 
-function root() {
-  return new Directory(Paths.document, 'karabinder-records');
+function root(accountKey: string) {
+  if (!/^[a-zA-Z0-9-]+$/.test(accountKey)) throw new Error('アカウントIDが不正です。');
+  return new Directory(Paths.document, 'karabinder-accounts', accountKey, 'records');
 }
 
-export function recordFileUri(id: string, name: string) {
-  return new File(root(), id, name).uri;
+export function recordFileUri(accountKey: string, id: string, name: string) {
+  return new File(root(accountKey), id, name).uri;
 }
 
-export function savedMediaUri(record: SavedRecord, name: string) {
-  return recordFileUri(record.storageKey ?? record.id, name);
+export function savedMediaUri(accountKey: string, record: SavedRecord, name: string) {
+  return recordFileUri(accountKey, record.storageKey ?? record.id, name);
 }
 
 async function readRecord(directory: Directory, id = directory.name): Promise<SavedRecord> {
@@ -33,6 +36,8 @@ async function readRecord(directory: Directory, id = directory.name): Promise<Sa
       typeof record.capturedAt !== 'string' || typeof record.lastMetOn !== 'string' ||
       (record.photo !== null && record.photo !== 'photo.jpg') || !Array.isArray(record.audio) ||
       (record.note !== undefined && typeof record.note !== 'string') ||
+      (record.serverCardId !== undefined && (!Number.isSafeInteger(record.serverCardId) || record.serverCardId <= 0)) ||
+      (record.photoUploaded !== undefined && typeof record.photoUploaded !== 'boolean') ||
       (record.cardInfo !== undefined && !isCardInfo(record.cardInfo))) {
     throw new Error('記録の形式を読み取れません。');
   }
@@ -49,8 +54,8 @@ async function readRecord(directory: Directory, id = directory.name): Promise<Sa
   return record;
 }
 
-export async function loadRecords() {
-  const directory = root();
+export async function loadRecords(accountKey: string) {
+  const directory = root(accountKey);
   if (!directory.exists) return { records: [] as SavedRecord[], unreadable: 0 };
   const records: SavedRecord[] = [];
   let unreadable = 0;
@@ -83,28 +88,40 @@ export async function loadRecords() {
 }
 
 export async function saveRecord(
-  id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note = '', cardInfo?: CardInfo,
+  accountKey: string, id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note = '',
+  cardInfo?: CardInfo, serverCardId?: number,
 ): Promise<SavedRecord> {
-  return writeRecord(root(), id, id, capturedAt, photoUri, audio, note, cardInfo);
+  const directory = root(accountKey);
+  const saved = await writeRecord(directory, id, id, capturedAt, photoUri, audio, note, cardInfo, serverCardId);
+  // 完成版の公開後だけ、この登録の一時コピーを解放する。
+  const drafts = new Directory(directory, 'drafts', id);
+  try {
+    if (drafts.exists) drafts.delete();
+  } catch {
+    // 片付けが失敗しても完成版が優先される。
+  }
+  return saved;
 }
 
 let lastRevision = 0;
 export async function saveDraft(
-  id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note: string, cardInfo?: CardInfo,
+  accountKey: string, id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note: string,
+  cardInfo?: CardInfo, serverCardId?: number, photoUploaded?: boolean,
 ): Promise<SavedRecord> {
   if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('記録IDが不正です。');
-  const directory = new Directory(root(), 'drafts', id);
+  const directory = new Directory(root(accountKey), 'drafts', id);
   const previous = directory.exists
     ? directory.list().filter(item => /^\d+$/.test(item.name)).map(item => Number(item.name)) : [];
   lastRevision = Math.max(Date.now(), lastRevision + 1, ...previous.map(value => value + 1));
   const revision = String(lastRevision);
-  const record = await writeRecord(directory, revision, id, capturedAt, photoUri, audio, note, cardInfo);
+  const record = await writeRecord(directory, revision, id, capturedAt, photoUri, audio, note, cardInfo, serverCardId, photoUploaded);
   return { ...record, status: 'draft', storageKey: 'drafts/' + id + '/' + revision };
 }
 
 async function writeRecord(
   directory: Directory, key: string, id: string, capturedAt: Date,
   photoUri: string | null, audio: AudioClip[], note: string, cardInfo?: CardInfo,
+  serverCardId?: number, photoUploaded?: boolean,
 ): Promise<SavedRecord> {
   if (!/^[a-zA-Z0-9-]+$/.test(id) || (!photoUri && audio.length === 0 && !note.trim() && !cardInfo?.name.trim())) {
     throw new Error('保存する写真または音声が必要です。');
@@ -117,7 +134,7 @@ async function writeRecord(
   if (pending.exists) pending.delete();
   pending.create();
   const record: SavedRecord = {
-    version: 1, id, capturedAt: capturedAt.toISOString(), note, cardInfo,
+    version: 1, id, capturedAt: capturedAt.toISOString(), note, cardInfo, serverCardId, photoUploaded,
     lastMetOn: [
       capturedAt.getFullYear(), String(capturedAt.getMonth() + 1).padStart(2, '0'),
       String(capturedAt.getDate()).padStart(2, '0'),
