@@ -72,6 +72,7 @@ export function useConversationRecording(
   }
 
   return {
+    savedClips: clips,
     sessionOpen,
     isRecording: state.isRecording,
     durationMillis: sessionOpen ? state.durationMillis : stoppedDuration,

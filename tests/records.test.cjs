@@ -47,13 +47,21 @@ function setup(t) {
   const exports = {};
   const source = fs.readFileSync(path.join(__dirname, '../src/records.ts'), 'utf8');
   const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  function load() {
+  function load(accountKey = 'test-1') {
     const output = {};
     const info = {};
     const infoSource = fs.readFileSync(path.join(__dirname, '../src/cardInfo.ts'), 'utf8');
     vm.runInNewContext(ts.transpileModule(infoSource, {compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText, {exports:info});
     vm.runInNewContext(js, { exports: output, require: name => name === './cardInfo' ? info : ({ Directory, File, Paths: { document: base } }) });
-    return output;
+    return {
+      updateParticipants: (...args) => output.updateParticipants(accountKey, ...args),
+      deleteCard: id => output.deleteCard(accountKey, id),
+      loadRecords: () => output.loadRecords(accountKey),
+      saveDraft: (...args) => output.saveDraft(accountKey, ...args),
+      savedMediaUri: (...args) => output.savedMediaUri(accountKey, ...args),
+      saveRecord: (...args) => output.saveRecord(accountKey, ...args),
+      recordFileUri: (...args) => output.recordFileUri(accountKey, ...args),
+    };
   }
   Object.assign(exports, load());
   const photo = path.join(base, 'source.jpg'), audio = path.join(base, 'source.m4a');
@@ -63,11 +71,19 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+function histories(records) {
+  const { collectPeople, buildPersonCards } = require('../src/people.ts');
+  const cards = records.map(record => ({
+    id:record.id, personId:record.personId, capturedAt:record.capturedAt, lastMetOn:record.lastMetOn,
+    isDraft: record.status === 'draft', note: record.note, ...record.cardInfo, record,
+  }));
+  return buildPersonCards(collectPeople(cards), cards);
+}
 test('deleting one registration removes its media and shadowed drafts across restarts', async t => {
   const {store, load, base, photo, clips, fail} = setup(t);
   await store.saveDraft('first', date, photo, clips, '下書き');
   await store.saveRecord('first', date, photo, clips, '初回');
-  await store.saveRecord('second', date, null, [], '同じ人物の別の名刺', undefined, 'first');
+  await store.saveRecord('second', date, null, [], '同じ人物の別の名刺', undefined, undefined, 'first');
   await store.saveDraft('other', date, null, [], '別の下書き');
   for (const id of ['../first', 'drafts']) await assert.rejects(store.deleteCard(id));
   fail('move');
@@ -80,9 +96,9 @@ test('deleting one registration removes its media and shadowed drafts across res
   const {records, unreadable} = await fresh.loadRecords();
   assert.equal(unreadable, 0);
   assert.deepEqual(Array.from(records, r => r.id).sort(), ['other', 'second']);
-  assert.equal(peopleModule().collectPeople(records)[0].primaryRecord.id, 'second');
+  assert.equal(histories(records)[0].history[0].id, 'second');
   for (const name of ['first', '.removed-first', 'drafts/first']) {
-    assert(!fs.existsSync(path.join(base, 'karabinder-records', name)));
+    assert(!fs.existsSync(path.join(base, 'karabinder-accounts','test-1','records', name)));
   }
   await fresh.deleteCard('first'); // retry after an interrupted success
 });
@@ -92,7 +108,7 @@ test('deleting a shared card erases card data while other participants retain th
   const info = {name:'名刺の氏名', company:'勤務先', job_title:'', email:'', phone:''};
   await store.saveRecord('guest', date, null, [], '参加者の名刺');
   await store.saveDraft('owner', date, photo, clips, '以前の下書き');
-  await store.saveRecord('owner', date, photo, clips, '共有メモ', info, undefined, ['guest']);
+  await store.saveRecord('owner', date, photo, clips, '共有メモ', info, undefined, undefined, ['guest']);
   fail('move');
   await assert.rejects(store.deleteCard('owner'));
   assert.equal((await store.loadRecords()).records.find(r => r.id === 'owner').cardInfo.name, info.name);
@@ -101,14 +117,14 @@ test('deleting a shared card erases card data while other participants retain th
   fail('');
   const {records, unreadable} = await load().loadRecords();
   assert.equal(unreadable, 0);
-  const people = peopleModule().collectPeople(records);
+  const people = histories(records);
   assert.deepEqual(Array.from(people, person => person.id), ['guest']);
-  const shared = people[0].records.find(r => r.id === 'owner');
+  const shared = people[0].history.find(r => r.id === 'owner').record;
   assert.equal(shared.note, '共有メモ');
   assert.equal(shared.cardInfo, undefined);
   assert.equal(shared.photo, null);
   assert.equal(fs.readFileSync(store.savedMediaUri(shared, shared.audio[0].file), 'utf8'), 'synthetic-audio');
-  const root = path.join(base, 'karabinder-records');
+  const root = path.join(base, 'karabinder-accounts','test-1','records');
   assert.deepEqual(fs.readdirSync(path.join(root, 'owner')).sort(), ['audio-0.m4a', 'conversation.json']);
   assert(!fs.existsSync(path.join(root, 'drafts/owner')));
   await store.deleteCard('guest');
@@ -118,69 +134,130 @@ test('deleting a shared card erases card data while other participants retain th
 
 test('participants share one conversation and edits neither copy media nor lose prior data on failure', async t => {
   const {store,load,photo,clips,base,fail} = setup(t);
-  const {collectPeople} = peopleModule();
   const info = {name:'Aさん',company:'会社A',job_title:'',email:'a@example.com',phone:''};
   await store.saveRecord('person-b',date,null,[],'Bの初回',{...info,name:'Bさん'});
   await store.saveRecord('person-c',date,null,[],'Cの初回',{...info,name:'Cさん'});
-  await store.saveDraft('shared',date,photo,clips,'全員の会話',info,undefined,['person-b']);
+  await store.saveDraft('shared',date,photo,clips,'全員の会話',info,undefined,undefined,undefined,['person-b']);
   assert.equal((await load().loadRecords()).records.find(r=>r.id==='shared').participantIds[0],'person-b');
-  await store.saveRecord('shared',new Date(date.getTime()+1000),photo,clips,'全員の会話',info,undefined,['person-b']);
+  await store.saveRecord('shared',new Date(date.getTime()+1000),photo,clips,'全員の会話',info,undefined,undefined,['person-b']);
   let records = (await load().loadRecords()).records;
-  let people = collectPeople(records);
+  let people = histories(records);
   const shared = records.find(r=>r.id==='shared');
-  assert.equal(people.find(p=>p.id==='person-b').records[0], shared);
-  assert.equal(people.find(p=>p.id==='person-b').info.name,'Bさん');
-  assert.equal(people.find(p=>p.id==='shared').records[0], shared);
+  assert.equal(people.find(p=>p.id==='person-b').history[0].record, shared);
+  assert.equal(people.find(p=>p.id==='person-b').name,'Bさん');
+  assert.equal(people.find(p=>p.id==='shared').history[0].record, shared);
   fail('move');
   await assert.rejects(store.updateParticipants('shared',['person-c']));
   assert.equal((await load().loadRecords()).records.find(r=>r.id==='shared').participantIds[0],'person-b');
   fail('');
   await store.updateParticipants('shared',['person-c']);
   records = (await load().loadRecords()).records;
-  people = collectPeople(records);
+  people = histories(records);
   assert.equal(records.length,3);
-  assert.equal(people.find(p=>p.id==='person-b').records.length,1);
-  assert.equal(people.find(p=>p.id==='person-c').records[0].note,'全員の会話');
-  assert.equal(people.find(p=>p.id==='person-c').records[0],people.find(p=>p.id==='shared').records[0]);
-  const folder = path.join(base,'karabinder-records/shared');
+  assert.equal(people.find(p=>p.id==='person-b').history.length,1);
+  assert.equal(people.find(p=>p.id==='person-c').history[0].record.note,'全員の会話');
+  assert.equal(people.find(p=>p.id==='person-c').history[0].record,people.find(p=>p.id==='shared').history[0].record);
+  const folder = path.join(base,'karabinder-accounts','test-1','records','shared');
   assert.equal(fs.readdirSync(folder).filter(n=>n.endsWith('.jpg')||n.endsWith('.m4a')).length,2);
   assert.equal(fs.readFileSync(path.join(folder,'audio-0.m4a'),'utf8'),'synthetic-audio');
   await assert.rejects(store.updateParticipants('shared',['person-c','person-c']));
 });
-function peopleModule() {
-  const output = {};
-  const source = fs.readFileSync(path.join(__dirname, '../src/people.ts'), 'utf8');
-  vm.runInNewContext(ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,
-    {exports:output,require:()=>({emptyCardInfo:{name:'',company:'',job_title:'',email:'',phone:''}})});
-  return output;
-}
+
+test('a memo and recording without a new card belong only to the selected people', async t => {
+  const {store, load, clips} = setup(t);
+  for (const name of ['A','B','C']) {
+    await store.saveRecord(name, date, null, [], '', {name,company:'会社'+name,email:'',job_title:'',phone:''});
+  }
+  await store.saveRecord('meeting',new Date(date.getTime()+1000),null,clips,'共通の会話',undefined,undefined,undefined,['A','B']);
+  let rows = histories((await load().loadRecords()).records);
+  assert.equal(rows.length,3);
+  assert.equal(rows[0].history[0].record,rows[1].history[0].record);
+  assert.equal(rows[0].history[0].record.note,'共通の会話');
+  assert.equal(rows[2].history.length,1);
+  await assert.rejects(store.updateParticipants('meeting',[]));
+  await assert.rejects(load('test-2').updateParticipants('meeting',['C']));
+  await store.updateParticipants('meeting',['A','C']);
+  rows = histories((await load().loadRecords()).records);
+  assert.equal(rows.find(row=>row.id==='B').history.length,1);
+  assert.equal(rows.find(row=>row.id==='C').history[0].record.audio.length,1);
+  assert.equal(rows.find(row=>row.id==='C').history[0].company,'会社C');
+});
+
+test('a server participant stays linked across offline reloads without leaking the owner card', async t => {
+  const {store,load,photo,clips} = setup(t);
+  const {collectPeople,buildPersonCards} = require('../src/people.ts');
+  await store.saveRecord('local',date,photo,clips,'共有メモ',undefined,undefined,undefined,['server-7']);
+  await store.deleteCard('local');
+  const [record] = (await load().loadRecords()).records;
+  const card = {id:'server-7', name:'B', serverCardId:7, lastMetOn:'2026-12-01', email:'b@example.com'};
+  const people = collectPeople([card]);
+  const shared = buildPersonCards(people,[{record}])[0].history[0];
+  assert.equal(shared.record.note,'共有メモ');
+  assert.equal(shared.email,card.email);
+  assert.equal(shared.serverCardId,undefined);
+  assert.equal(shared.record.photo,null);
+  assert.equal(shared.record.audio.length,1);
+});
+
 test('explicit same-person selection preserves histories and keeps namesakes separate', async t => {
-  const {store,load} = setup(t);
-  const {collectPeople,findCandidates} = peopleModule();
+  const {store,load,photo,clips} = setup(t);
+  const {collectPeople,findCandidates} = require('../src/people.ts');
   const info = {name:'山田 太郎',company:'会社A',job_title:'担当',email:'a@example.com',phone:''};
-  await store.saveRecord('first',date,null,[],'初回',info);
+  await store.saveRecord('first',date,photo,clips,'初回',info,10);
   await store.saveRecord('namesake',date,null,[],'別人',{...info,company:'会社B',email:'b@example.com'});
-  await store.saveDraft('second',date,null,[],'再会',{...info,company:'新会社'},'first');
-  assert.equal((await load().loadRecords()).records.find(r=>r.id==='second').personId,'first');
-  await store.saveRecord('second',new Date(date.getTime()+1000),null,[],'再会',{...info,company:'新会社'},'first');
-  const people = collectPeople((await load().loadRecords()).records);
+  const next = {...info,company:'新会社',name:'田中 太郎',email:'new@example.com'};
+  await store.saveDraft('second',date,photo,[],'再会',next,11,true,'first');
+  const draft = (await load().loadRecords()).records.find(r=>r.id==='second');
+  assert.equal(draft.personId,'first');
+  assert.equal(draft.serverCardId,11);
+  await store.saveRecord('second',new Date(date.getTime()+1000),photo,[],'再会',next,11,draft.personId);
+  const records = (await load().loadRecords()).records;
+  const people = collectPeople(records.map(record => ({...record,...record.cardInfo})));
   assert.equal(people.length,2);
-  assert.equal(findCandidates({...info,name:'山田太郎'},people).length,2);
+  assert.equal(findCandidates({name:'山田太郎',email:''},people).length,2);
+  const byOldEmail = findCandidates({name:'',email:'Ａ@EXAMPLE.COM'},people);
+  assert.equal(byOldEmail.length,1);
+  assert.equal(byOldEmail[0].matched.company,'会社A');
   const person = people.find(p=>p.id==='first');
-  assert.equal(person.info.company,'新会社');
-  assert.equal(person.records.length,2);
-  assert.equal(person.records[1].note,'初回');
-  assert.equal(person.records[1].cardInfo.company,'会社A');
-  await assert.rejects(store.saveRecord('invalid',date,null,[],'memo',info,'../bad'));
+  assert.equal(person.cards[0].company,'新会社');
+  assert.equal(person.cards.length,2);
+  assert.equal(person.cards[1].note,'初回');
+  assert.equal(person.cards[1].serverCardId,10);
+  assert(fs.existsSync(store.recordFileUri('first','photo.jpg')));
+  assert(fs.existsSync(store.recordFileUri('first','audio-0.m4a')));
+  assert.equal((await load('test-2').loadRecords()).records.length,0);
+  await assert.rejects(store.saveRecord('invalid',date,null,[],'memo',info,undefined,'../bad'));
 });
 test('corrected card information is preserved through draft and completion', async t => {
-  const {store,load} = setup(t);
-  const info = {name:'訂正した氏名',company:'会社',job_title:'役職',email:'test@example.com',phone:'000'};
-  await store.saveDraft('info',date,null,[],'',info);
-  assert.equal((await load().loadRecords()).records[0].cardInfo.email,info.email);
-  await store.saveRecord('info',date,null,[],'',{...info,name:'確定した氏名'});
-  assert.equal((await load().loadRecords()).records[0].cardInfo.name,'確定した氏名');
+  const {store,load,photo} = setup(t);
+  const info = {name:'訂正した氏名',company:'会社',department:'営業部',job_title:'役職',email:'test@example.com',phone:'000'};
+  await store.saveDraft('info',date,photo,[],'',info,17,true);
+  const draft = (await load().loadRecords()).records[0];
+  assert.equal(draft.cardInfo.email,info.email);
+  assert.equal(draft.serverCardId,17);
+  assert.equal(draft.photoUploaded,true);
+  const uri = store.savedMediaUri(draft, draft.photo);
+  await store.saveRecord('info',date,uri,[],'',{...info,name:'確定した氏名'},draft.serverCardId);
+  const [done] = (await load().loadRecords()).records;
+  assert.equal(done.cardInfo.name,'確定した氏名');
+  assert.equal(done.cardInfo.department,'営業部');
+  assert.equal(done.serverCardId,17);
+  assert(!fs.existsSync(uri));
+  assert(fs.existsSync(store.savedMediaUri(done, done.photo)));
 });
+test('reopening puts the last edited draft first even if it was captured earlier', async t => {
+  const { store, load } = setup(t);
+  const older = new Date(date.getTime() - 86400000);
+  await store.saveRecord('completed', date, null, [], '確定済み');
+  await store.saveDraft('first', older, null, [], '初回');
+  await store.saveDraft('second', date, null, [], '別の下書き');
+  await store.saveDraft('first', older, null, [], '更新');
+  const { records } = await load().loadRecords();
+  assert.deepEqual(Array.from(records, record => record.id), ['first', 'second', 'completed']);
+  assert.equal(records[0].note, '更新');
+  assert.equal(records[0].capturedAt, older.toISOString());
+});
+
 test('draft reload, failed update, retry and completion preserve one logical record', async t => {
   const { store, load, photo, clips, fail } = setup(t);
   const first = await store.saveDraft('draft', date, photo, clips, '下書き');
@@ -200,6 +277,20 @@ test('draft reload, failed update, retry and completion preserve one logical rec
   assert.equal(done.length, 1);
   assert.equal(done[0].status, undefined);
   assert.equal(done[0].note, '完了');
+});
+test('accounts isolate records and media, including identical record IDs and unowned legacy files', async t => {
+  const {load, base, photo, clips} = setup(t);
+  const a = load('test-1'), b = load('test-2');
+  await a.saveRecord('same', date, photo, clips, 'Aのメモ');
+  const legacy = path.join(base, 'karabinder-records', 'same');
+  fs.mkdirSync(legacy, {recursive: true});
+  fs.cpSync(path.dirname(a.recordFileUri('same', 'record.json')), legacy, {recursive: true});
+  assert.equal((await b.loadRecords()).records.length, 0);
+  await b.saveRecord('same', date, null, [], 'Bのメモ');
+  assert.equal((await load('test-1').loadRecords()).records[0].note, 'Aのメモ');
+  assert.equal((await load('test-2').loadRecords()).records[0].note, 'Bのメモ');
+  assert.equal(fs.existsSync(b.recordFileUri('same', 'photo.jpg')), false);
+  assert.equal(fs.existsSync(path.join(legacy, 'record.json')), true);
 });
 test('memo-only survives reload and whitespace-only is rejected', async t => {
   const { store, load } = setup(t);
@@ -248,7 +339,7 @@ test('unreadable record is reported while other records remain available', async
   const { store, base, photo } = setup(t);
   await store.saveRecord('good', date, photo, []);
   await store.saveRecord('bad', date, photo, []);
-  fs.writeFileSync(path.join(base, 'karabinder-records/bad/record.json'), '{');
+  fs.writeFileSync(store.recordFileUri('bad', 'record.json'), '{');
   const result = await store.loadRecords();
   assert.equal(result.unreadable, 1);
   assert.equal(result.records.length, 1);

@@ -1,0 +1,38 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { searchCards } = require('../src/cardSearch.ts');
+const { collectPeople, findCandidates } = require('../src/people.ts');
+
+test('server cards remain searchable after grouping and sample cards and drafts are never candidates', () => {
+  const old = {id: 'server-7', name: '山田太郎', company: '以前の会社', lastMetOn: '2026-11-30'};
+  const current = {...old, id: 'new', personId: 'server-7', company: '新しい会社', lastMetOn: '2026-12-15'};
+  const people = collectPeople([old, current, {...old, id: 'draft', isDraft: true}, {...old, id: 1, isSample: true}]);
+  assert.equal(people.length, 1);
+  assert.deepEqual(people[0].cards, [current, old]);
+  assert.equal(findCandidates({name: '山田　太郎', email: ''}, people).length, 1);
+  assert.equal(findCandidates({name: ' ', email: ''}, people).length, 0);
+  const row = {...current, history: people[0].cards};
+  assert.deepEqual(searchCards([row], '以前の会社'), [row]);
+});
+
+// List input is already sorted by last meeting date.
+const cards = [
+  { name: '青井 葵', company: '青葉製作所' },
+  { name: '森 直人', company: '灯台デザイン' },
+  { name: '岸 結衣', company: null },
+];
+
+test('partial names and companies match as the query changes', () => {
+  assert.deepEqual(searchCards(cards, '青井'), [cards[0]]);
+  assert.deepEqual(searchCards(cards, '灯台'), [cards[1]]);
+  assert.deepEqual(searchCards(cards, '該当なし'), []);
+  assert.deepEqual(searchCards(cards, '岸'), [cards[2]]);
+  assert.deepEqual(searchCards(cards, ''), cards);
+  assert.deepEqual(searchCards([], '青井'), []);
+});
+
+test('matches in either field keep their original order', () => {
+  const newer = { name: '青井 葵', company: null };
+  const older = { name: '森 直人', company: '青井商事' };
+  assert.deepEqual(searchCards([newer, cards[2], older], '青井'), [newer, older]);
+});

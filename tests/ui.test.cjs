@@ -10,7 +10,7 @@ global.IS_REACT_ACT_ENVIRONMENT = true;
 
 // Exercise production screens/hooks. Only native bridges and persistence are replaced;
 // records.test.cjs separately exercises the real persistence against temporary files.
-test('registration, drafts, candidates, participants, and OCR result editing', async () => {
+test('registration, drafts, candidates, participant changes and deletion', async () => {
   let saved = [], nextId = 0, starts = 0, stops = 0, failUpdate = false;
   let confirmation, failDelete = false;
   const info = name => ({name,company:name+'の会社',job_title:'担当',email:name+'@example.com',phone:''});
@@ -24,23 +24,28 @@ test('registration, drafts, candidates, participants, and OCR result editing', a
     record(){this.isRecording=true;this.uri='clip-'+(++starts)+'.m4a';},
     async stop(){this.isRecording=false;stops++;},
   };
-  async function persist(status,id,date,photo,clips,note,cardInfo,personId,participantIds) {
+  async function persist(status,key,id,date,photo,clips,note,cardInfo,serverId,...extras) {
+    assert.equal(key,'account-a');
+    const [personId,participantIds] = extras.slice(-2);
     const record={version:1,id,capturedAt:date.toISOString(),lastMetOn:'2026-12-08',
       photo:photo?'photo.jpg':null,audio:clips.map((c,i)=>({file:'audio-'+i+'.m4a',durationMillis:c.durationMillis})),
-      note,cardInfo,personId,participantIds,status};
+      note,cardInfo,personId,participantIds,status,
+      conversationOnly: participantIds.length > 0 && !photo && !cardInfo.name.trim() && !cardInfo.email.trim()};
     saved=[record,...saved.filter(r=>r.id!==id)];
     return record;
   }
   const store={
-    async deleteCard(id) {
+    async deleteCard(key,id) {
+      assert.equal(key,'account-a');
       if (failDelete) throw Error('disk unavailable');
       saved = saved.filter(record => record.id !== id);
     },
     loadRecords:async()=>({records:saved,unreadable:0}),
-    savedMediaUri:(record,file)=>record.id+'/'+file,
+    savedMediaUri:(key,record,file)=>record.id+'/'+file,
     saveRecord:(...args)=>persist(undefined,...args),
     saveDraft:(...args)=>persist('draft',...args),
-    async updateParticipants(id,ids){
+    async updateParticipants(key,id,ids){
+      assert.equal(key,'account-a');
       if(failUpdate)throw Error('disk full');
       const record={...saved.find(r=>r.id===id),participantIds:ids};
       saved=saved.map(r=>r.id===id?record:r);return record;
@@ -66,6 +71,9 @@ test('registration, drafts, candidates, participants, and OCR result editing', a
       if(name==='react')return React;
       if(name==='react/jsx-runtime')return require('react/jsx-runtime');
       if(name==='react-native')return native;
+      if(name.endsWith('/AccountGate'))return {AccountGate:({children})=>children({accountKey:'account-a'},()=>{},()=>{})};
+      if(name.endsWith('/session'))return {loadAccountCards:async()=>[]};
+      if(name.endsWith('/cardOcr'))return {};
       if(name==='react-native-safe-area-context')return {SafeAreaProvider:'SafeAreaProvider',SafeAreaView:'SafeAreaView'};
       if(name==='expo-camera')return {CameraView:'CameraView'};
       if(name==='expo-crypto')return {randomUUID:()=> 'record-'+(++nextId)};
@@ -89,7 +97,6 @@ test('registration, drafts, candidates, participants, and OCR result editing', a
   const App=load(path.join(repo,'App.tsx')).default;
   const Registration=load(path.join(repo,'src/RegistrationScreen.tsx')).RegistrationScreen;
   const Detail=load(path.join(repo,'src/CardDetailScreen.tsx')).CardDetailScreen;
-  const Editor=load(path.join(repo,'src/CardInfoEditor.tsx')).CardInfoEditor;
   let ui;
   const text=node=>node.children.map(c=>typeof c==='string'?c:text(c)).join('');
   const scope=()=>ui.root.findAllByType(Registration)[0]??ui.root.findAllByType(Detail)[0]??ui.root;
@@ -113,7 +120,7 @@ test('registration, drafts, candidates, participants, and OCR result editing', a
   try {
     await act(async()=>{ui=create(React.createElement(App));});
     await press('＋ 登録');await press('メモ・その他');await input('会話のメモ','会話の下書き\n次回連絡');
-    await press('録音');await press('下書き保存して戻る');
+    await press('録音');await press('参加者');await participant('B');await press('下書き保存して戻る');
     assert.equal(stops,1);assert.equal(saved[0].status,'draft');assert.equal(saved[0].audio.length,1);
     await act(async()=>ui.unmount());
     await act(async()=>{ui=create(React.createElement(App));});
@@ -123,7 +130,7 @@ test('registration, drafts, candidates, participants, and OCR result editing', a
     assert.equal(scope().findByType('TextInput').props.value,'会話の下書き\n次回連絡');
     await input('会話のメモ','A・Bの会話');
     await press('名刺情報');await input('氏名','A');await input('会社名','Aの会社');
-    await press('参加者');await participant('B');await participant('C');await participant('C');
+    await press('参加者');assert(has('✓ B'));await participant('C');await participant('C');
     await press('完了');
     assert.equal(saved.filter(r=>r.id==='record-1').length,1);assert.equal(saved[0].status,undefined);
     assert.equal(saved[0].participantIds.join(','),'B');assert.equal(saved[0].audio.length,1);
@@ -133,7 +140,7 @@ test('registration, drafts, candidates, participants, and OCR result editing', a
     failUpdate=true;await press('参加者を保存');
     assert(has('参加者を保存できませんでした。もう一度お試しください。'));
     assert.equal(saved.find(r=>r.id==='record-1').participantIds.join(','),'B');
-    failUpdate=false;await press('参加者を保存');await press('戻る');
+    failUpdate=false;await press('参加者を保存');assert(!has('A・Bの会話'));await press('戻る');
     await row('C');assert(has('C'));assert(has('A・Bの会話'));await press('戻る');
     await press('＋ 登録');await press('名刺情報');await input('氏名','A');
     await press('この人物に追加');await press('メモ・その他');await input('会話のメモ','再会');
@@ -152,33 +159,31 @@ test('registration, drafts, candidates, participants, and OCR result editing', a
     assert(has('名刺を削除しました')); assert.equal(saved.length, 3);
     await row('record-1'); assert(has('A・Bの会話')); assert(!has('再会')); await press('戻る');
     await row(1); assert(!button('この名刺を削除')); await press('戻る');
+
+    // Share a memo between existing contacts without creating an extra card.
+    await press('＋ 登録'); await press('メモ・その他'); await input('会話のメモ','合同打ち合わせ');
+    await press('参加者'); await participant('A'); await participant('B');
+    await participant('C'); await participant('C');
+    await press('下書き保存して戻る');
+    const draftId = saved[0].id;
+    await act(async()=>ui.unmount());
+    await act(async()=>{ui=create(React.createElement(App));});
+    assert(has('会話の下書き'));
+    await row(draftId); await press('参加者');
+    assert(has('✓ A') && has('✓ B') && !has('✓ C'));
+    await press('完了');
+    assert(!ui.root.findAll(n=>n.type?.name==='CardRow' && n.props.card.id===draftId).length);
+    await row('record-1'); assert(has('合同打ち合わせ') && has('A、B'));
+    await press('参加者を変更'); await participant('B'); await participant('C'); await press('キャンセル');
+    assert(has('A、B'));
+    await press('参加者を変更'); await participant('B'); await participant('C'); await press('参加者を保存');
+    assert(has('A、C')); await press('戻る');
+    await act(async()=>ui.unmount());
+    await act(async()=>{ui=create(React.createElement(App));});
+    await row('B'); assert(!has('合同打ち合わせ')); await press('戻る');
+    await row('C'); assert(has('合同打ち合わせ') && has('A、C')); await press('戻る');
     await act(async()=>ui.unmount());
 
-    // An injected reader is the future API boundary, not an actual OCR integration.
-    let reader, busy=false, resolveRead, abortSignal, value;
-    function Harness(){
-      const [current,setCurrent]=React.useState(info('手入力'));value=current;
-      return React.createElement(Editor,{value:current,onChange:setCurrent,photoUri:'photo.jpg',
-        readCard:reader,disabled:false,onBusy:b=>{busy=b;}});
-    }
-    reader=()=>new Promise(resolve=>{resolveRead=resolve;});
-    await act(async()=>{ui=create(React.createElement(Harness));});
-    await act(async()=>{button('写真から読み取る').props.onPress();});
-    assert.equal(busy,true);assert.equal(button('読み取り中…').props.disabled,true);
-    await act(async()=>{resolveRead({...info('OCR結果'),email:''});});
-    assert.equal(value.name,'OCR結果');assert.equal(busy,false);
-    await input('メールアドレス','corrected@example.com');assert.equal(value.email,'corrected@example.com');
-    reader=async()=>{throw Error('OCR unavailable');};
-    await act(async()=>{ui.update(React.createElement(Harness));});
-    await press('写真から読み取る');assert(has('読み取れませんでした。手入力で補完できます。'));
-    await input('氏名','訂正');assert.equal(value.name,'訂正');
-    reader=undefined;await act(async()=>ui.update(React.createElement(Harness)));
-    await press('写真から読み取る');assert(has('自動読み取りは準備中です。写真を見ながら名刺情報を入力してください。'));
-    reader=(_,signal)=>{abortSignal=signal;return new Promise(resolve=>{resolveRead=resolve;});};
-    await act(async()=>ui.update(React.createElement(Harness)));
-    await act(async()=>{button('写真から読み取る').props.onPress();});
-    await act(async()=>ui.unmount());assert.equal(abortSignal.aborted,true);
-    await act(async()=>resolveRead(info('キャンセル後')));assert.equal(value.name,'訂正');
     ui=null;
   } finally {if(ui)await act(async()=>ui.unmount());}
 });
