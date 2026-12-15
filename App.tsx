@@ -6,12 +6,15 @@ import { CardDetailScreen } from './src/CardDetailScreen';
 import { sampleCards, type ContactCard } from './src/sampleCards';
 import { loadRecords, savedMediaUri, type SavedRecord } from './src/records';
 import { searchCards } from './src/cardSearch';
+import { collectPeople } from './src/people';
 import { AccountGate } from './src/AccountGate';
 import { loadAccountCards, Unauthorized, type Session } from './src/session';
 
 function savedCard(accountKey: string, record: SavedRecord): ContactCard {
   return {
-    id: record.id, name: record.cardInfo?.name.trim() || '氏名未登録',
+    id: record.id, name: record.cardInfo?.name.trim() || '',
+    personId: record.personId, serverCardId: record.serverCardId, capturedAt: record.capturedAt,
+    audioCount: record.audio?.length,
     company: record.cardInfo?.company.trim() || null, lastMetOn: record.lastMetOn,
     email: record.cardInfo?.email, phone: record.cardInfo?.phone, jobTitle: record.cardInfo?.job_title,
     department: record.cardInfo?.department,
@@ -24,24 +27,31 @@ function savedCard(accountKey: string, record: SavedRecord): ContactCard {
 function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) {
   const day = card.lastMetOn.replace(/-/g, '/');
   const company = card.company ?? '会社名未登録';
+  const name = card.name || '氏名未登録';
+  const count = card.history?.length ?? 1;
   return (
     <Pressable
       accessible
       accessibilityRole="button"
-      accessibilityLabel={`${card.name}、${company}、${card.dateLabel ?? '最後に会った日'} ${day}`}
-      accessibilityHint="名刺の詳細を開きます"
+      accessibilityLabel={card.isDraft ? `下書き、${name}、${company}、${day}`
+        : `${name}、${company}、${card.dateLabel ?? '最後に会った日'} ${day}、名刺${count}件`}
+      accessibilityHint={card.isDraft ? '下書きの編集を再開します' : '名刺の詳細を開きます'}
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
       <View style={styles.details}>
-        {card.isDraft && <Text style={styles.date}>下書き</Text>}
-        <Text style={styles.date}>{card.dateLabel && card.dateLabel + '　'}{day}</Text>
-        <Text style={styles.name}>{card.name}</Text>
+        <View style={styles.rowHeader}>
+          {card.isDraft && <Text style={styles.draftBadge}>下書き</Text>}
+          <Text style={styles.date}>{card.dateLabel && card.dateLabel + '　'}{day}</Text>
+        </View>
+        <Text style={styles.name}>{name}</Text>
         <Text style={styles.company}>{company}</Text>
+        {count > 1 && <Text style={styles.date}>名刺・会話の履歴 {count}件</Text>}
       </View>
       {card.thumbnail && (
         <Image accessible={false} source={card.thumbnail} resizeMode="contain" style={styles.thumbnail} />
       )}
+      {card.isDraft && <Text style={styles.resume}>再開</Text>}
     </Pressable>
   );
 }
@@ -56,6 +66,7 @@ function AccountList({ session, signOut, expired }: {
   session: Session; signOut: () => void; expired: () => void;
 }) {
   const [query, setQuery] = useState('');
+  const list = useRef<FlatList<ContactCard>>(null);
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const [activeDraft, setActiveDraft] = useState<SavedRecord | undefined>();
   const [selectedCard, setSelectedCard] = useState<ContactCard | null>(null);
@@ -88,11 +99,22 @@ function AccountList({ session, signOut, expired }: {
   }, [reloadRecords]);
   const linked = new Set(records.map(record => record.serverCardId).filter(id => id !== undefined));
   const remoteOnly = serverCards.filter(card => !card.serverCardId || !linked.has(card.serverCardId));
-  const cardsByLastMeeting = [...records.map(record => savedCard(session.accountKey, record)), ...remoteOnly, ...sampleCards]
+  const localCards = records.map(record => savedCard(session.accountKey, record));
+  const people = collectPeople([...localCards, ...remoteOnly]);
+  const personCards = people.map(person => ({
+    ...person.cards[0], id: person.id, history: person.cards,
+    name: person.cards.find(card => card.name)?.name || '氏名未登録',
+  }));
+  const completed = [...personCards, ...sampleCards]
     .sort((a, b) => b.lastMetOn.localeCompare(a.lastMetOn));
+  const cards = [...localCards.filter(card => card.isDraft), ...completed];
   const closeRegistration = (record?: SavedRecord) => {
     if (record) {
       setRecords(current => [record, ...current.filter(item => item.id !== record.id)]);
+      if (record.status === 'draft') {
+        setQuery('');
+        list.current?.scrollToOffset({ offset: 0, animated: false });
+      }
       setNotice(record.status === 'draft' ? '下書きを保存しました' : '保存しました');
     }
     setRegistrationOpen(false);
@@ -132,7 +154,8 @@ function AccountList({ session, signOut, expired }: {
             </View>
           )}
           <FlatList
-            data={searchCards(cardsByLastMeeting, query)}
+            ref={list}
+            data={searchCards(cards, query)}
             keyboardShouldPersistTaps="handled"
             keyExtractor={(card) => String(card.id)}
             renderItem={({ item }) => <CardRow card={item} onPress={() => {
@@ -145,7 +168,7 @@ function AccountList({ session, signOut, expired }: {
             }} />}
             ListEmptyComponent={loading ? undefined : (
               <Text accessibilityLiveRegion="polite" style={styles.empty}>
-                {cardsByLastMeeting.length ? '一致する名刺がありません' : '登録された名刺はまだありません'}
+                {cards.length ? '一致する名刺がありません' : '登録された名刺はまだありません'}
               </Text>
             )}
           />
@@ -161,9 +184,11 @@ function AccountList({ session, signOut, expired }: {
           </View>
         </View>
       </SafeAreaView>
-      {registrationOpen && <RegistrationScreen draft={activeDraft} session={session} expired={expired} onDone={closeRegistration} />}
+      {registrationOpen && <RegistrationScreen draft={activeDraft} people={people} session={session}
+        expired={expired} onDone={closeRegistration} />}
       {selectedCard && (
-        <CardDetailScreen key={selectedCard.id} card={selectedCard} onBack={() => setSelectedCard(null)} />
+          <CardDetailScreen key={selectedCard.id} card={selectedCard} session={session}
+            expired={expired} onBack={() => setSelectedCard(null)} />
       )}
     </>
   );
@@ -207,6 +232,12 @@ const styles = StyleSheet.create({
     borderColor: '#bdc8be',
   },
   rowPressed: { backgroundColor: '#e1e9e2' },
+  rowHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  draftBadge: {
+    backgroundColor: '#205c4a', color: '#ffffff', fontSize: 14, fontWeight: '600',
+    paddingHorizontal: 9, paddingVertical: 3, borderRadius: 6, overflow: 'hidden',
+  },
+  resume: { fontSize: 16, fontWeight: '600', color: '#205c4a' },
   details: {
     flex: 1,
     gap: 4,

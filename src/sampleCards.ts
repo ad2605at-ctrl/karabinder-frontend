@@ -11,6 +11,10 @@ export type ContactCard = {
   summary?: string | null;
   note?: string;
   isDraft?: boolean;
+  history?: ContactCard[];
+  personId?: string;
+  capturedAt?: string;
+  audioCount?: number;
   email?: string | null;
   phone?: string | null;
   jobTitle?: string;

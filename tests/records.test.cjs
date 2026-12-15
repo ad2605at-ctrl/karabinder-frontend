@@ -66,6 +66,35 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+test('explicit same-person selection preserves histories and keeps namesakes separate', async t => {
+  const {store,load,photo,clips} = setup(t);
+  const {collectPeople,findCandidates} = require('../src/people.ts');
+  const info = {name:'山田 太郎',company:'会社A',job_title:'担当',email:'a@example.com',phone:''};
+  await store.saveRecord('first',date,photo,clips,'初回',info,10);
+  await store.saveRecord('namesake',date,null,[],'別人',{...info,company:'会社B',email:'b@example.com'});
+  const next = {...info,company:'新会社',name:'田中 太郎',email:'new@example.com'};
+  await store.saveDraft('second',date,photo,[],'再会',next,11,true,'first');
+  const draft = (await load().loadRecords()).records.find(r=>r.id==='second');
+  assert.equal(draft.personId,'first');
+  assert.equal(draft.serverCardId,11);
+  await store.saveRecord('second',new Date(date.getTime()+1000),photo,[],'再会',next,11,draft.personId);
+  const records = (await load().loadRecords()).records;
+  const people = collectPeople(records.map(record => ({...record,...record.cardInfo})));
+  assert.equal(people.length,2);
+  assert.equal(findCandidates({name:'山田太郎',email:''},people).length,2);
+  const byOldEmail = findCandidates({name:'',email:'Ａ@EXAMPLE.COM'},people);
+  assert.equal(byOldEmail.length,1);
+  assert.equal(byOldEmail[0].matched.company,'会社A');
+  const person = people.find(p=>p.id==='first');
+  assert.equal(person.cards[0].company,'新会社');
+  assert.equal(person.cards.length,2);
+  assert.equal(person.cards[1].note,'初回');
+  assert.equal(person.cards[1].serverCardId,10);
+  assert(fs.existsSync(store.recordFileUri('first','photo.jpg')));
+  assert(fs.existsSync(store.recordFileUri('first','audio-0.m4a')));
+  assert.equal((await load('test-2').loadRecords()).records.length,0);
+  await assert.rejects(store.saveRecord('invalid',date,null,[],'memo',info,undefined,'../bad'));
+});
 test('corrected card information is preserved through draft and completion', async t => {
   const {store,load,photo} = setup(t);
   const info = {name:'訂正した氏名',company:'会社',department:'営業部',job_title:'役職',email:'test@example.com',phone:'000'};
@@ -83,6 +112,19 @@ test('corrected card information is preserved through draft and completion', asy
   assert(!fs.existsSync(uri));
   assert(fs.existsSync(store.savedMediaUri(done, done.photo)));
 });
+test('reopening puts the last edited draft first even if it was captured earlier', async t => {
+  const { store, load } = setup(t);
+  const older = new Date(date.getTime() - 86400000);
+  await store.saveRecord('completed', date, null, [], '確定済み');
+  await store.saveDraft('first', older, null, [], '初回');
+  await store.saveDraft('second', date, null, [], '別の下書き');
+  await store.saveDraft('first', older, null, [], '更新');
+  const { records } = await load().loadRecords();
+  assert.deepEqual(Array.from(records, record => record.id), ['first', 'second', 'completed']);
+  assert.equal(records[0].note, '更新');
+  assert.equal(records[0].capturedAt, older.toISOString());
+});
+
 test('draft reload, failed update, retry and completion preserve one logical record', async t => {
   const { store, load, photo, clips, fail } = setup(t);
   const first = await store.saveDraft('draft', date, photo, clips, '下書き');

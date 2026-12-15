@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { isCardInfo, type CardInfo, type CardReader } from './cardInfo';
 
@@ -9,9 +9,10 @@ const fields: { key: keyof CardInfo; label: string }[] = [
   { key: 'phone', label: '電話番号' },
 ];
 
-export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, onBusy }: {
+export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, onBusy, candidateCount, children }: {
   value: CardInfo; onChange: (value: CardInfo) => void; photoUri: string | null;
   readCard: CardReader; disabled: boolean; onBusy: (busy: boolean) => void;
+  candidateCount: number; children: ReactNode;
 }) {
   const [message, setMessage] = useState('');
   const [reading, setReading] = useState(false);
@@ -62,6 +63,11 @@ export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, 
         </Pressable>
       </>}
       {!!message && <Text accessibilityRole="alert">{message}</Text>}
+      {candidateCount > 0 && (
+        <Text accessibilityLiveRegion="polite" style={styles.notice}>
+          同じ人物の候補が{candidateCount}件あります。入力欄の下で登録先を選んでください。
+        </Text>
+      )}
       {fields.map(({ key, label }) => (
         <View key={key} style={styles.field}>
           <Text>{label}</Text>
@@ -73,6 +79,7 @@ export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, 
             style={styles.input} />
         </View>
       ))}
+      {children}
     </ScrollView>
   );
 }
@@ -81,6 +88,7 @@ const styles = StyleSheet.create({
   content: { padding: 12, gap: 12 },
   photo: { width: '100%', height: 160, backgroundColor: '#e2e8e0' },
   field: { gap: 6 },
+  notice: { color: '#205c4a', fontWeight: '600' },
   input: { minHeight: 48, fontSize: 17, padding: 10, borderWidth: 1, borderColor: '#87988c', borderRadius: 8 },
   button: { minHeight: 44, alignItems: 'center', justifyContent: 'center', backgroundColor: '#e2e8e0', borderRadius: 8 },
 });

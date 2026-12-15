@@ -10,14 +10,17 @@ import { emptyCardInfo, type CardReader } from './cardInfo';
 import { confirmCard, readOcr, reserveCard, uploadPhoto } from './cardOcr';
 import { Unauthorized, type Session } from './session';
 import { CardInfoEditor } from './CardInfoEditor';
+import { PersonCandidates } from './PersonCandidates';
+import { findCandidates, type Person } from './people';
 
 function formatDuration(milliseconds: number) {
   const seconds = Math.floor(milliseconds / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-export function RegistrationScreen({ onDone, draft, session, expired }: {
+export function RegistrationScreen({ onDone, draft, session, expired, people = [] }: {
   onDone: (record?: SavedRecord) => void; draft?: SavedRecord; session: Session; expired: () => void;
+  people?: Person[];
 }) {
   const { accountKey } = session;
   const registration = useRef<{ id: string; date: Date } | null>(null);
@@ -35,8 +38,14 @@ export function RegistrationScreen({ onDone, draft, session, expired }: {
   const [infoOpen, setInfoOpen] = useState(false);
   const [cardInfo, setCardInfo] = useState(draft?.cardInfo ?? emptyCardInfo);
   const [reading, setReading] = useState(false);
+  // 自分の記録IDは明示的に別人を選んだ状態。未選択と区別して下書きに保存する。
+  const [personId, setPersonId] = useState(draft?.personId);
+  const candidates = findCandidates(cardInfo, people);
+  const newId = registration.current.id;
+  const needsChoice = personId === undefined ? candidates.length > 0
+    : personId !== newId && !candidates.some(({ person }) => person.id === personId);
   async function save(clips: AudioClip[], action: 'done' | 'draft') {
-    if (!camera.photoUri && clips.length === 0 && !note.trim() && !cardInfo.name.trim()) {
+    if (!camera.photoUri && clips.length === 0 && !note.trim() && !cardInfo.name.trim() && !cardInfo.email.trim()) {
       onDone();
       return;
     }
@@ -62,13 +71,13 @@ export function RegistrationScreen({ onDone, draft, session, expired }: {
       }
     }
     const record = action === 'draft' ? await snapshot(clips)
-      : await saveRecord(accountKey, id, date, camera.photoUri, clips, note, cardInfo, cardId);
+      : await saveRecord(accountKey, id, date, camera.photoUri, clips, note, cardInfo, cardId, personId);
     onDone(record);
   }
   function snapshot(clips: AudioClip[]) {
     const { id, date } = registration.current!;
     return saveDraft(accountKey, id, date, camera.photoUri, clips, note, cardInfo, serverId.current,
-      !!camera.photoUri && uploaded.current === camera.photoUri);
+      !!camera.photoUri && uploaded.current === camera.photoUri, personId);
   }
   const recording = useConversationRecording(save, draft?.audio.map(clip => ({
     uri: savedMediaUri(accountKey, draft, clip.file), durationMillis: clip.durationMillis,
@@ -96,7 +105,15 @@ export function RegistrationScreen({ onDone, draft, session, expired }: {
   };
   const cameraBusy = camera.phase === 'requesting' || camera.phase === 'capturing' || reading;
   const finish = () => {
-    if (!cameraBusy) void recording.finish();
+    if (cameraBusy || recording.busy) return;
+    if (needsChoice) {
+      camera.cancel();
+      setMemoOpen(false);
+      setInfoOpen(true);
+      setSaveError('入力欄の下で追加先か「別人として登録」を選んでください。');
+      return;
+    }
+    void recording.finish();
   };
   const shutterDisabled = camera.phase !== 'ready' && camera.phase !== 'idle';
   const cameraLabel = camera.live ? 'シャッター' : camera.photoUri ? '撮り直す' : '撮影';
@@ -120,8 +137,14 @@ export function RegistrationScreen({ onDone, draft, session, expired }: {
               </Pressable>
             </View>
             {infoOpen ? (
-              <CardInfoEditor value={cardInfo} onChange={setCardInfo} photoUri={camera.photoUri}
-                readCard={readCard} onBusy={setReading} disabled={recording.busy} />
+              <CardInfoEditor value={cardInfo} candidateCount={needsChoice ? candidates.length : 0} onChange={next => {
+                if (next.name !== cardInfo.name || next.email !== cardInfo.email) setPersonId(undefined);
+                setSaveError('');
+                setCardInfo(next);
+              }} photoUri={camera.photoUri} readCard={readCard} onBusy={setReading} disabled={recording.busy}>
+                <PersonCandidates candidates={candidates} selectedId={personId} newId={newId}
+                  onSelect={id => { setPersonId(id); setSaveError(''); }} disabled={recording.busy || reading} />
+              </CardInfoEditor>
             ) : memoOpen ? (
               <TextInput
                 accessibilityLabel="会話のメモ"

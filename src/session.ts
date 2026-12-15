@@ -98,6 +98,19 @@ export async function forgetSession() {
   await SecureStore.deleteItemAsync(keyPrefix + await serverKey());
 }
 
+export type CardHistory = {
+  conversations: { id: number; met_at: string; event_name?: string | null; summary?: string | null }[];
+  notes: { id: number; body: string }[];
+};
+
+export async function loadCardHistory(session: Session, id: number, signal: AbortSignal): Promise<CardHistory> {
+  const detail = await request('/cards/' + id, { headers: bearer(session.token), signal });
+  if (detail.id !== id || !Array.isArray(detail.conversations) || !Array.isArray(detail.notes)) {
+    throw new Error('名刺の履歴を読み取れませんでした。');
+  }
+  return { conversations: detail.conversations, notes: detail.notes };
+}
+
 export async function loadAccountCards(session: Session): Promise<ContactCard[]> {
   const cards: ContactCard[] = [];
   const limit = 100;
@@ -110,6 +123,7 @@ export async function loadAccountCards(session: Session): Promise<ContactCard[]>
         id: 'server-' + card.id, serverCardId: card.id, name: card.name, company: card.company,
         department: card.department, jobTitle: card.job_title,
         email: card.email, phone: card.phone,
+        capturedAt: card.captured_at ?? card.created_at,
         lastMetOn: (card.captured_at ?? card.created_at).slice(0, 10),
         dateLabel: card.captured_at ? '撮影日' : '登録日',
         thumbnail: card.image_url ? {

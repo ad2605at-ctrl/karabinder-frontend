@@ -35,7 +35,7 @@ class File {
 }
 
 // Exercise the registration screen and HTTP adapter together. Stub only native bridges and I/O.
-async function setup(t, responses, draft) {
+async function setup(t, responses, draft, people = []) {
   const calls = [], snapshots = [], saved = [];
   const native = { StyleSheet: { create: value => value }, Platform: { OS: 'ios' } };
   for (const tag of ['Text', 'TextInput', 'View', 'Image', 'Modal', 'Pressable', 'ScrollView', 'KeyboardAvoidingView']) {
@@ -53,8 +53,8 @@ async function setup(t, responses, draft) {
     }) },
     './records': {
       savedMediaUri: () => 'file:///card.jpg',
-      saveDraft: async (key, id, date, photo, audio, note, cardInfo, serverCardId, photoUploaded) => {
-        const record = { id, capturedAt: date.toISOString(), photo, audio, note, cardInfo, serverCardId, photoUploaded };
+      saveDraft: async (key, id, date, photo, audio, note, cardInfo, serverCardId, photoUploaded, personId) => {
+        const record = { id, capturedAt: date.toISOString(), photo, audio, note, cardInfo, serverCardId, photoUploaded, personId };
         snapshots.push(record);
         return record;
       },
@@ -68,7 +68,8 @@ async function setup(t, responses, draft) {
     const status = typeof response === 'number' ? response : 200;
     return { status, ok: status === 200, json: async () => response };
   }
-  for (const file of ['cardInfo.ts', 'session.ts', 'cardOcr.ts', 'CardInfoEditor.tsx', 'RegistrationScreen.tsx']) {
+  for (const file of ['cardInfo.ts', 'session.ts', 'cardOcr.ts', 'people.ts', 'PersonCandidates.tsx',
+    'CardInfoEditor.tsx', 'RegistrationScreen.tsx']) {
     const source = fs.readFileSync(path.join(__dirname, '..', 'src', file), 'utf8');
     const js = ts.transpileModule(source, { compilerOptions: {
       module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
@@ -84,7 +85,7 @@ async function setup(t, responses, draft) {
   let ui;
   await act(async () => {
     ui = create(React.createElement(mocks['./RegistrationScreen'].RegistrationScreen, {
-      session: { token: 'test', accountKey: 'test-1' }, draft, onDone: record => saved.push(record),
+      session: { token: 'test', accountKey: 'test-1' }, draft, people, onDone: record => saved.push(record),
     }));
   });
   t.after(async () => { await act(async () => ui.unmount()); });
@@ -101,6 +102,53 @@ async function setup(t, responses, draft) {
   assert.equal(ui.root.findByType('Image').props.source.uri, 'file:///card.jpg');
   return { press, field, type, calls, saved, snapshots, button };
 }
+
+const people = [{id: 'server-7', cards: [
+  {id: 'server-7', name: '見本 太郎', company: '旧会社', email: 'a@example.com', lastMetOn: '2026-11-30'},
+]}];
+
+test('matching OCR requires a decision, resumes the choice and patches only the new card', async t => {
+  const first = await setup(t, [[], {id: 8}, {}, {status: 'done', draft: {name: '見本太郎'}}], undefined, people);
+  await first.press('写真から読み取る');
+  await first.press('完了');
+  assert.equal(first.saved.length, 0);
+  assert(!first.calls.some(call => call.method === 'PATCH'));
+  await first.press('この人物に追加');
+  await first.type('会社名', '新会社');
+  await first.press('下書き保存して戻る');
+  const next = await setup(t, [{}], first.saved[0], people);
+  assert(next.button('追加先に選択済み').props.accessibilityState.checked);
+  await next.press('完了');
+  assert.deepEqual(next.calls.map(call => call.path), ['/cards/8']);
+  assert.equal(next.saved[0].at(-1), 'server-7');
+  assert.equal(JSON.parse(next.calls[0].body).personId, undefined);
+});
+
+test('editing identity invalidates stale choice and namesakes can be saved separately', async t => {
+  const screen = await setup(t, [], undefined, people);
+  await screen.type('氏名', '見本 太郎');
+  await screen.press('この人物に追加');
+  await screen.type('メールアドレス', 'another@example.com');
+  assert(!screen.button('追加先に選択済み'));
+  await screen.press('別人として登録');
+  await screen.press('完了');
+  assert.equal(screen.saved[0].at(-1), 'new-id');
+  assert.equal(screen.calls.length, 0);
+});
+
+test('missing draft target cannot silently relink to a namesake or create a new person', async t => {
+  const draft = { id: 'draft', capturedAt: new Date().toISOString(), photo: 'photo.jpg', audio: [],
+    cardInfo: {name: '見本太郎', company: '', email: '', phone: '', job_title: ''}, personId: 'server-8' };
+  const screen = await setup(t, [], draft, people);
+  await screen.press('完了');
+  assert.equal(screen.saved.length, 0);
+  await screen.press('別人として登録');
+  await screen.press('下書き保存して戻る');
+  const next = await setup(t, [], screen.saved[0], people);
+  assert(next.button('別人として登録（選択中）').props.accessibilityState.checked);
+  await next.press('完了');
+  assert.equal(next.saved[0].at(-1), 'draft');
+});
 
 test('OCR fills empty fields, preserves manual edits and saves the resumed draft to the same card', async t => {
   const first = await setup(t, [[], {id: 7}, {}, {status: 'queued'}, {status: 'running'},

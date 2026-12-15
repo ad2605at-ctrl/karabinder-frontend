@@ -1,6 +1,19 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { searchCards } = require('../src/cardSearch.ts');
+const { collectPeople, findCandidates } = require('../src/people.ts');
+
+test('server cards remain searchable after grouping and sample cards and drafts are never candidates', () => {
+  const old = {id: 'server-7', name: '山田太郎', company: '以前の会社', lastMetOn: '2026-11-30'};
+  const current = {...old, id: 'new', personId: 'server-7', company: '新しい会社', lastMetOn: '2026-12-15'};
+  const people = collectPeople([old, current, {...old, id: 'draft', isDraft: true}, {...old, id: 1, isSample: true}]);
+  assert.equal(people.length, 1);
+  assert.deepEqual(people[0].cards, [current, old]);
+  assert.equal(findCandidates({name: '山田　太郎', email: ''}, people).length, 1);
+  assert.equal(findCandidates({name: ' ', email: ''}, people).length, 0);
+  const row = {...current, history: people[0].cards};
+  assert.deepEqual(searchCards([row], '以前の会社'), [row]);
+});
 
 // List input is already sorted by last meeting date.
 const cards = [

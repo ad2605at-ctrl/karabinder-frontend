@@ -23,7 +23,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const scopeReads = [];
   const modules = new Map();
   const native = { StyleSheet: {create: value => value}, AppState: {addEventListener: () => ({remove() {}})} };
-  for (const name of ['Text', 'TextInput', 'Pressable', 'ScrollView', 'View', 'StatusBar', 'FlatList']) native[name] = name;
+  for (const name of ['Text', 'TextInput', 'Pressable', 'ScrollView', 'View', 'StatusBar', 'FlatList', 'Modal', 'Image']) native[name] = name;
   const reply = (status, data) => ({status, ok: status === 200, json: async () => data});
   async function fetchApi(url, options) {
     const {pathname, searchParams} = new URL(url);
@@ -41,6 +41,11 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     assert(['Bearer test-a', 'Bearer test-b'].includes(header));
     const who = header.slice(-1);
     if (pathname === '/users/me') return rejectMe ? reply(401) : reply(200, {id: who === 'a' ? 1 : 2, email: who + '@example.test'});
+    if (pathname === '/cards/4') {
+      assert.equal(who, 'a');
+      return reply(200, {id: 4, conversations: [{id: 21, met_at: '2026-11-01T08:00:00Z', summary: '初回の要約'}],
+        notes: [{id: 31, body: '初回のメモ'}]});
+    }
     assert.equal(pathname, '/cards');
     assert.equal(searchParams.get('limit'), '100');
     if (rejectCards) return reply(401);
@@ -48,6 +53,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       {id: 1, name: who + '-server', company: null, created_at: '2026-12-10T09:00:00Z'},
       {id: 2, name: '確定済み', created_at: '2026-12-10T09:00:00Z'},
       {id: 3, name: '読み取り下書き-12345678-1234-1234-1234-123456789abc', created_at: '2026-12-10T09:00:00Z'},
+      ...(who === 'a' ? [{id: 4, name: '過去の氏名', company: '以前の会社', created_at: '2026-11-01T08:00:00Z'}] : []),
     ]);
   }
 
@@ -70,12 +76,14 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
         return {records: [
           {id: 'local', lastMetOn: '2026-12-10', note: key.endsWith('-1') ? 'Aの記録' : 'Bの記録'},
           {id: 'linked', serverCardId: 2, lastMetOn: '2026-12-10', cardInfo: {name: '確定済み', company: ''}},
+          ...(key.endsWith('-1') ? [{id: 'second', personId: 'server-4', lastMetOn: '2026-12-14', note: '再会のメモ',
+            cardInfo: {name: '現在の氏名', company: '新会社'}}] : []),
         ], unreadable: 0};
       }};
-      if (name.endsWith('Screen')) return {};
+      if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
-      return load(relative + (name.endsWith('AccountGate') ? '.tsx' : '.ts'));
+      return load(relative + (/AccountGate|CardDetailScreen/.test(name) ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
       URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});
@@ -83,9 +91,14 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   }
   const App = load('App.tsx').default;
   let ui;
+  const scrolls = [];
   async function restart() {
     if (ui) await act(async () => ui.unmount());
-    await act(async () => { ui = create(React.createElement(App)); });
+    await act(async () => {
+      ui = create(React.createElement(App), {
+        createNodeMock: node => node.type === 'FlatList' ? {scrollToOffset: options => scrolls.push(options.offset)} : null,
+      });
+    });
   }
   t.after(async () => { if (ui) await act(async () => ui.unmount()); });
   const hasText = value => ui.root.findAllByType('Text').some(node => node.children.includes(value));
@@ -114,6 +127,28 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   assert(!cards().some(card => card.name.startsWith('読み取り下書き-')));
   assert(cards().some(card => card.note === 'Aの記録'));
   assert(![...secure.values()].join('').includes(password));
+  await t.test('saving a linked draft reveals it above same-day cards and opens the correct draft', async () => {
+    const search = () => ui.root.findByProps({accessibilityLabel: '氏名・会社名で検索'}).props;
+    const registration = () => ui.root.findByType('RegistrationScreen').props;
+    await act(async () => { search().onChangeText('新会社'); });
+    await press('＋ 登録');
+    const draft = { id: 'draft-b', status: 'draft', personId: 'server-4', lastMetOn: '2026-12-14',
+      cardInfo: {name: '現在の氏名', company: 'テストB'}, note: '転職後に再会した' };
+    await act(async () => { registration().onDone(draft); });
+    assert.equal(search().value, '');
+    assert.equal(scrolls.at(-1), 0);
+    assert.equal(cards()[0].id, draft.id);
+    assert(cards()[0].isDraft);
+    assert.equal(cards().find(card => card.id === 'server-4').history.length, 2);
+    await act(async () => { search().onChangeText('テストB'); });
+    assert.equal(cards().length, 1);
+    const row = ui.root.findByType('FlatList').props.renderItem({item: cards()[0]});
+    await act(async () => { row.props.onPress(); });
+    assert.equal(registration().draft, draft);
+    await act(async () => { registration().onDone({...draft, status: undefined}); });
+    assert(!cards().some(card => card.isDraft));
+    assert.equal(cards()[0].history.length, 3);
+  });
   await restart();
   assert(hasText('a@example.test'));
   offline = true;
@@ -123,12 +158,25 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   offline = false;
   await press('もう一度確認');
   assert(hasText('a@example.test'));
+  const group = cards().find(card => card.id === 'server-4');
+  assert.equal(group.history.length, 2);
+  assert.equal(group.name, '現在の氏名');
+  const row = ui.root.findByType('FlatList').props.renderItem({item: group});
+  await act(async () => { row.props.onPress(); });
+  assert(hasText('再会のメモ'));
+  await press('開く');
+  assert(hasText('初回のメモ') && hasText('初回の要約'));
+  assert(!hasText('再会のメモ'));
+  await press('開く');
+  assert(hasText('再会のメモ') && !hasText('初回のメモ'));
+  await press('戻る');
   await press('サインアウト');
   assert.equal(secure.size, 0);
   assert.equal(ui.root.findAllByType('FlatList').length, 0);
   await login('b@example.test', password);
   assert(cards().some(card => card.name === 'b-server'));
   assert(cards().some(card => card.note === 'Bの記録'));
+  assert(!cards().some(card => card.id === 'server-4'));
   assert(!cards().some(card => card.note === 'Aの記録' || card.name === 'a-server'));
   rejectMe = true;
   await restart();
