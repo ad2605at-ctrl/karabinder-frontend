@@ -33,14 +33,17 @@ function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) 
     <Pressable
       accessible
       accessibilityRole="button"
-      accessibilityLabel={`${name}、${company}、${card.dateLabel ?? '最後に会った日'} ${day}、名刺${count}件`}
-      accessibilityHint="名刺の詳細を開きます"
+      accessibilityLabel={card.isDraft ? `下書き、${name}、${company}、${day}`
+        : `${name}、${company}、${card.dateLabel ?? '最後に会った日'} ${day}、名刺${count}件`}
+      accessibilityHint={card.isDraft ? '下書きの編集を再開します' : '名刺の詳細を開きます'}
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
       <View style={styles.details}>
-        {card.isDraft && <Text style={styles.date}>下書き</Text>}
-        <Text style={styles.date}>{card.dateLabel && card.dateLabel + '　'}{day}</Text>
+        <View style={styles.rowHeader}>
+          {card.isDraft && <Text style={styles.draftBadge}>下書き</Text>}
+          <Text style={styles.date}>{card.dateLabel && card.dateLabel + '　'}{day}</Text>
+        </View>
         <Text style={styles.name}>{name}</Text>
         <Text style={styles.company}>{company}</Text>
         {count > 1 && <Text style={styles.date}>名刺・会話の履歴 {count}件</Text>}
@@ -48,6 +51,7 @@ function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) 
       {card.thumbnail && (
         <Image accessible={false} source={card.thumbnail} resizeMode="contain" style={styles.thumbnail} />
       )}
+      {card.isDraft && <Text style={styles.resume}>再開</Text>}
     </Pressable>
   );
 }
@@ -62,6 +66,7 @@ function AccountList({ session, signOut, expired }: {
   session: Session; signOut: () => void; expired: () => void;
 }) {
   const [query, setQuery] = useState('');
+  const list = useRef<FlatList<ContactCard>>(null);
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const [activeDraft, setActiveDraft] = useState<SavedRecord | undefined>();
   const [selectedCard, setSelectedCard] = useState<ContactCard | null>(null);
@@ -100,11 +105,16 @@ function AccountList({ session, signOut, expired }: {
     ...person.cards[0], id: person.id, history: person.cards,
     name: person.cards.find(card => card.name)?.name || '氏名未登録',
   }));
-  const cardsByLastMeeting = [...personCards, ...localCards.filter(card => card.isDraft), ...sampleCards]
+  const completed = [...personCards, ...sampleCards]
     .sort((a, b) => b.lastMetOn.localeCompare(a.lastMetOn));
+  const cards = [...localCards.filter(card => card.isDraft), ...completed];
   const closeRegistration = (record?: SavedRecord) => {
     if (record) {
       setRecords(current => [record, ...current.filter(item => item.id !== record.id)]);
+      if (record.status === 'draft') {
+        setQuery('');
+        list.current?.scrollToOffset({ offset: 0, animated: false });
+      }
       setNotice(record.status === 'draft' ? '下書きを保存しました' : '保存しました');
     }
     setRegistrationOpen(false);
@@ -144,7 +154,8 @@ function AccountList({ session, signOut, expired }: {
             </View>
           )}
           <FlatList
-            data={searchCards(cardsByLastMeeting, query)}
+            ref={list}
+            data={searchCards(cards, query)}
             keyboardShouldPersistTaps="handled"
             keyExtractor={(card) => String(card.id)}
             renderItem={({ item }) => <CardRow card={item} onPress={() => {
@@ -157,7 +168,7 @@ function AccountList({ session, signOut, expired }: {
             }} />}
             ListEmptyComponent={loading ? undefined : (
               <Text accessibilityLiveRegion="polite" style={styles.empty}>
-                {cardsByLastMeeting.length ? '一致する名刺がありません' : '登録された名刺はまだありません'}
+                {cards.length ? '一致する名刺がありません' : '登録された名刺はまだありません'}
               </Text>
             )}
           />
@@ -221,6 +232,12 @@ const styles = StyleSheet.create({
     borderColor: '#bdc8be',
   },
   rowPressed: { backgroundColor: '#e1e9e2' },
+  rowHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  draftBadge: {
+    backgroundColor: '#205c4a', color: '#ffffff', fontSize: 14, fontWeight: '600',
+    paddingHorizontal: 9, paddingVertical: 3, borderRadius: 6, overflow: 'hidden',
+  },
+  resume: { fontSize: 16, fontWeight: '600', color: '#205c4a' },
   details: {
     flex: 1,
     gap: 4,

@@ -80,7 +80,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
             cardInfo: {name: '現在の氏名', company: '新会社'}}] : []),
         ], unreadable: 0};
       }};
-      if (name.endsWith('RegistrationScreen')) return {};
+      if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
       return load(relative + (/AccountGate|CardDetailScreen/.test(name) ? '.tsx' : '.ts'));
@@ -91,9 +91,14 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   }
   const App = load('App.tsx').default;
   let ui;
+  const scrolls = [];
   async function restart() {
     if (ui) await act(async () => ui.unmount());
-    await act(async () => { ui = create(React.createElement(App)); });
+    await act(async () => {
+      ui = create(React.createElement(App), {
+        createNodeMock: node => node.type === 'FlatList' ? {scrollToOffset: options => scrolls.push(options.offset)} : null,
+      });
+    });
   }
   t.after(async () => { if (ui) await act(async () => ui.unmount()); });
   const hasText = value => ui.root.findAllByType('Text').some(node => node.children.includes(value));
@@ -122,6 +127,28 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   assert(!cards().some(card => card.name.startsWith('読み取り下書き-')));
   assert(cards().some(card => card.note === 'Aの記録'));
   assert(![...secure.values()].join('').includes(password));
+  await t.test('saving a linked draft reveals it above same-day cards and opens the correct draft', async () => {
+    const search = () => ui.root.findByProps({accessibilityLabel: '氏名・会社名で検索'}).props;
+    const registration = () => ui.root.findByType('RegistrationScreen').props;
+    await act(async () => { search().onChangeText('新会社'); });
+    await press('＋ 登録');
+    const draft = { id: 'draft-b', status: 'draft', personId: 'server-4', lastMetOn: '2026-12-14',
+      cardInfo: {name: '現在の氏名', company: 'テストB'}, note: '転職後に再会した' };
+    await act(async () => { registration().onDone(draft); });
+    assert.equal(search().value, '');
+    assert.equal(scrolls.at(-1), 0);
+    assert.equal(cards()[0].id, draft.id);
+    assert(cards()[0].isDraft);
+    assert.equal(cards().find(card => card.id === 'server-4').history.length, 2);
+    await act(async () => { search().onChangeText('テストB'); });
+    assert.equal(cards().length, 1);
+    const row = ui.root.findByType('FlatList').props.renderItem({item: cards()[0]});
+    await act(async () => { row.props.onPress(); });
+    assert.equal(registration().draft, draft);
+    await act(async () => { registration().onDone({...draft, status: undefined}); });
+    assert(!cards().some(card => card.isDraft));
+    assert.equal(cards()[0].history.length, 3);
+  });
   await restart();
   assert(hasText('a@example.test'));
   offline = true;

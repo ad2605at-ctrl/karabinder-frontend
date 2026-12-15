@@ -112,6 +112,19 @@ test('corrected card information is preserved through draft and completion', asy
   assert(!fs.existsSync(uri));
   assert(fs.existsSync(store.savedMediaUri(done, done.photo)));
 });
+test('reopening puts the last edited draft first even if it was captured earlier', async t => {
+  const { store, load } = setup(t);
+  const older = new Date(date.getTime() - 86400000);
+  await store.saveRecord('completed', date, null, [], '確定済み');
+  await store.saveDraft('first', older, null, [], '初回');
+  await store.saveDraft('second', date, null, [], '別の下書き');
+  await store.saveDraft('first', older, null, [], '更新');
+  const { records } = await load().loadRecords();
+  assert.deepEqual(Array.from(records, record => record.id), ['first', 'second', 'completed']);
+  assert.equal(records[0].note, '更新');
+  assert.equal(records[0].capturedAt, older.toISOString());
+});
+
 test('draft reload, failed update, retry and completion preserve one logical record', async t => {
   const { store, load, photo, clips, fail } = setup(t);
   const first = await store.saveDraft('draft', date, photo, clips, '下書き');

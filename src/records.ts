@@ -75,22 +75,26 @@ export async function loadRecords(accountKey: string) {
     }
   }
   const drafts = new Directory(directory, 'drafts');
+  // 既存の下書きも、撮影日時ではなく保存時刻（リビジョン番号）の新しい順に復元する。
+  const draftRevisions = new Map<string, number>();
   if (drafts.exists) {
     for (const entry of drafts.list()) {
       if (!(entry instanceof Directory) || records.some(record => record.id === entry.name)) continue;
       const revisions = entry.list().filter(item => item instanceof Directory && /^\d+$/.test(item.name))
-        .sort((a, b) => b.name.localeCompare(a.name));
+        .sort((a, b) => Number(b.name) - Number(a.name));
       if (!revisions.length) continue;
       try {
         const latest = revisions[0] as Directory;
         const record = await readRecord(latest, entry.name);
+        draftRevisions.set(record.id, Number(latest.name));
         records.push({ ...record, status: 'draft', storageKey: 'drafts/' + entry.name + '/' + latest.name });
       } catch {
         unreadable += 1;
       }
     }
   }
-  records.sort((a, b) => b.capturedAt.localeCompare(a.capturedAt));
+  records.sort((a, b) => (draftRevisions.get(b.id) ?? 0) - (draftRevisions.get(a.id) ?? 0)
+    || b.capturedAt.localeCompare(a.capturedAt));
   return { records, unreadable };
 }
 
