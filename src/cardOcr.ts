@@ -1,3 +1,4 @@
+import { File } from 'expo-file-system';
 import { bearer, request, type Session } from './session';
 import { pendingNamePrefix, type CardInfo } from './cardInfo';
 
@@ -20,8 +21,8 @@ export async function reserveCard(session: Session, id: string, capturedAt: Date
 
 export async function uploadPhoto(session: Session, cardId: number, uri: string, signal?: AbortSignal) {
   const body = new FormData();
-  // React NativeのFormDataは端末のファイルURIを直接送れるが、DOMの型はBlobだけを受け付ける。
-  body.append('file', { uri, name: 'photo.jpg', type: 'image/jpeg' } as unknown as Blob);
+  // Expo の fetch は multipart の作成時に File.bytes() から画像を読み込む。
+  body.append('file', new File(uri));
   await request(`/cards/${cardId}/image`, {
     method: 'POST', headers: bearer(session.token), body, signal,
   });

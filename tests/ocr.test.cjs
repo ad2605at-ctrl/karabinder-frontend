@@ -9,6 +9,31 @@ const { create, act } = require('react-test-renderer');
 
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
+// Run the installed Expo serializer. A plain {uri, name, type} used to pass
+// our fetch stub even though Expo could not encode it on the phone.
+function loadExpoModule(file) {
+  const root = path.dirname(require.resolve('expo/package.json'));
+  const source = fs.readFileSync(path.join(root, 'src/winter', file), 'utf8');
+  const js = ts.transpileModule(source, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+  }}).outputText;
+  const exports = {};
+  vm.runInNewContext(js, { exports, Blob, TextEncoder, Uint8Array, require: () => ({}) });
+  return exports;
+}
+class FormData { _parts = []; }
+loadExpoModule('FormData.ts').installFormDataPatch(FormData);
+const { convertFormDataAsync } = loadExpoModule('fetch/convertFormData.ts');
+const imageBytes = Uint8Array.from([0xff, 0xd8, 0xff, 0x00, 0x80, 0xff, 0xd9]);
+class File {
+  constructor(uri) {
+    this.uri = uri;
+    this.name = path.basename(uri);
+    this.type = 'image/jpeg';
+  }
+  async bytes() { return imageBytes; }
+}
+
 // Exercise the registration screen and HTTP adapter together. Stub only native bridges and I/O.
 async function setup(t, responses, draft) {
   const calls = [], snapshots = [], saved = [];
@@ -16,10 +41,8 @@ async function setup(t, responses, draft) {
   for (const tag of ['Text', 'TextInput', 'View', 'Image', 'Modal', 'Pressable', 'ScrollView', 'KeyboardAvoidingView']) {
     native[tag] = tag;
   }
-  class FormData {
-    append(key, file) { this[key] = file; }
-  }
   const mocks = {
+    'expo-file-system': { File },
     react: React, 'react/jsx-runtime': require('react/jsx-runtime'), 'react-native': native,
     'react-native-safe-area-context': { SafeAreaProvider: 'Provider', SafeAreaView: 'Area' },
     'expo-camera': {}, 'expo-secure-store': {}, 'expo-crypto': { randomUUID: () => 'new-id' },
@@ -86,7 +109,7 @@ test('OCR fills empty fields, preserves manual edits and saves the resumed draft
   await first.press('写真から読み取る');
   assert(first.calls.every(call => call.headers.Authorization === 'Bearer test'));
   assert.equal(first.calls[2].path, '/cards/7/image');
-  assert.equal(first.calls[2].body.file.uri, 'file:///card.jpg');
+  assert.equal(first.calls[2].body.get('file').uri, 'file:///card.jpg');
   assert.equal(first.calls[2].headers['Content-Type'], undefined);
   assert.equal(first.field('氏名').value, '読み取り');
   assert.equal(first.field('会社名').value, '入力済み');
@@ -106,6 +129,23 @@ test('OCR fills empty fields, preserves manual edits and saves the resumed draft
     name: '訂正後', company: '入力済み', department: '営業部', email: null, phone: null, job_title: null,
   });
   assert.equal(next.saved.length, 1);
+});
+
+test('retry from a draft sends the photo bytes in the Expo multipart file field', async t => {
+  const draft = { id: 'draft', capturedAt: new Date().toISOString(), photo: 'photo.jpg',
+    audio: [], serverCardId: 11, photoUploaded: false };
+  const screen = await setup(t, [{}, {status: 'done', draft: {name: '見本'}}], draft);
+  await screen.press('写真から読み取る');
+  assert.equal(screen.calls[0].path, '/cards/11/image');
+  const { body, boundary } = await convertFormDataAsync(screen.calls[0].body);
+  const form = await new Response(body, {
+    headers: { 'Content-Type': 'multipart/form-data; boundary=' + boundary },
+  }).formData();
+  const file = form.get('file');
+  assert.equal(file.name, 'card.jpg');
+  assert.equal(file.type, 'image/jpeg');
+  assert.deepEqual(new Uint8Array(await file.arrayBuffer()), imageBytes);
+  assert.equal(screen.field('氏名').value, '見本');
 });
 
 test('failed OCR allows manual completion after checking the required name', async t => {
