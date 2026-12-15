@@ -14,18 +14,25 @@ export type SavedRecord = {
   storageKey?: string;
   cardInfo?: CardInfo;
   personId?: string;
+  serverCardId?: number;
+  photoUploaded?: boolean;
 };
 
-function root() {
-  return new Directory(Paths.document, 'karabinder-records');
+function root(accountKey: string) {
+  if (!/^[a-zA-Z0-9-]+$/.test(accountKey)) throw new Error('アカウントIDが不正です。');
+  return new Directory(Paths.document, 'karabinder-accounts', accountKey, 'records');
 }
 
-export function recordFileUri(id: string, name: string) {
-  return new File(root(), id, name).uri;
+export function recordFileUri(accountKey: string, id: string, name: string) {
+  return new File(root(accountKey), id, name).uri;
 }
 
-export function savedMediaUri(record: SavedRecord, name: string) {
-  return recordFileUri(record.storageKey ?? record.id, name);
+export function savedMediaUri(accountKey: string, record: SavedRecord, name: string) {
+  return recordFileUri(accountKey, record.storageKey ?? record.id, name);
+}
+
+function validPersonId(id: unknown) {
+  return id === undefined || (typeof id === 'string' && /^[a-zA-Z0-9-]+$/.test(id));
 }
 
 async function readRecord(directory: Directory, id = directory.name): Promise<SavedRecord> {
@@ -34,8 +41,10 @@ async function readRecord(directory: Directory, id = directory.name): Promise<Sa
       typeof record.capturedAt !== 'string' || typeof record.lastMetOn !== 'string' ||
       (record.photo !== null && record.photo !== 'photo.jpg') || !Array.isArray(record.audio) ||
       (record.note !== undefined && typeof record.note !== 'string') ||
-      (record.cardInfo !== undefined && !isCardInfo(record.cardInfo)) ||
-      (record.personId !== undefined && !/^[a-zA-Z0-9-]+$/.test(record.personId))) {
+      !validPersonId(record.personId) ||
+      (record.serverCardId !== undefined && (!Number.isSafeInteger(record.serverCardId) || record.serverCardId <= 0)) ||
+      (record.photoUploaded !== undefined && typeof record.photoUploaded !== 'boolean') ||
+      (record.cardInfo !== undefined && !isCardInfo(record.cardInfo))) {
     throw new Error('記録の形式を読み取れません。');
   }
   for (const clip of record.audio) {
@@ -45,14 +54,15 @@ async function readRecord(directory: Directory, id = directory.name): Promise<Sa
   }
   const files = record.audio.map(clip => clip.file);
   if (record.photo) files.push(record.photo);
-  if ((!files.length && !record.note?.trim() && !record.cardInfo?.name.trim()) || files.some(name => !new File(directory, name).exists)) {
+  if ((!files.length && !record.note?.trim() && !record.cardInfo?.name.trim() && !record.cardInfo?.email.trim()) ||
+      files.some(name => !new File(directory, name).exists)) {
     throw new Error('記録のファイルが見つかりません。');
   }
   return record;
 }
 
-export async function loadRecords() {
-  const directory = root();
+export async function loadRecords(accountKey: string) {
+  const directory = root(accountKey);
   if (!directory.exists) return { records: [] as SavedRecord[], unreadable: 0 };
   const records: SavedRecord[] = [];
   let unreadable = 0;
@@ -85,31 +95,44 @@ export async function loadRecords() {
 }
 
 export async function saveRecord(
-  id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note = '', cardInfo?: CardInfo, personId?: string,
+  accountKey: string, id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note = '',
+  cardInfo?: CardInfo, serverCardId?: number, personId?: string,
 ): Promise<SavedRecord> {
-  return writeRecord(root(), id, id, capturedAt, photoUri, audio, note, cardInfo, personId);
+  const directory = root(accountKey);
+  const saved = await writeRecord(directory, id, id, capturedAt, photoUri, audio, note, cardInfo, { serverCardId, personId });
+  // 完成版の公開後だけ、この登録の一時コピーを解放する。
+  const drafts = new Directory(directory, 'drafts', id);
+  try {
+    if (drafts.exists) drafts.delete();
+  } catch {
+    // 片付けが失敗しても完成版が優先される。
+  }
+  return saved;
 }
 
 let lastRevision = 0;
 export async function saveDraft(
-  id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note: string, cardInfo?: CardInfo, personId?: string,
+  accountKey: string, id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note: string,
+  cardInfo?: CardInfo, serverCardId?: number, photoUploaded?: boolean, personId?: string,
 ): Promise<SavedRecord> {
   if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('記録IDが不正です。');
-  const directory = new Directory(root(), 'drafts', id);
+  const directory = new Directory(root(accountKey), 'drafts', id);
   const previous = directory.exists
     ? directory.list().filter(item => /^\d+$/.test(item.name)).map(item => Number(item.name)) : [];
   lastRevision = Math.max(Date.now(), lastRevision + 1, ...previous.map(value => value + 1));
   const revision = String(lastRevision);
-  const record = await writeRecord(directory, revision, id, capturedAt, photoUri, audio, note, cardInfo, personId);
+  const record = await writeRecord(directory, revision, id, capturedAt, photoUri, audio, note, cardInfo,
+    { serverCardId, photoUploaded, personId });
   return { ...record, status: 'draft', storageKey: 'drafts/' + id + '/' + revision };
 }
 
 async function writeRecord(
   directory: Directory, key: string, id: string, capturedAt: Date,
-  photoUri: string | null, audio: AudioClip[], note: string, cardInfo?: CardInfo, personId?: string,
+  photoUri: string | null, audio: AudioClip[], note: string, cardInfo: CardInfo | undefined,
+  links: Pick<SavedRecord, 'serverCardId' | 'photoUploaded' | 'personId'>,
 ): Promise<SavedRecord> {
-  if (personId !== undefined && !/^[a-zA-Z0-9-]+$/.test(personId)) throw new Error('人物IDが不正です。');
-  if (!/^[a-zA-Z0-9-]+$/.test(id) || (!photoUri && audio.length === 0 && !note.trim() && !cardInfo?.name.trim())) {
+  if (!validPersonId(links.personId)) throw new Error('人物IDが不正です。');
+  if (!/^[a-zA-Z0-9-]+$/.test(id) || (!photoUri && audio.length === 0 && !note.trim() && !cardInfo?.name.trim() && !cardInfo?.email.trim())) {
     throw new Error('保存する写真または音声が必要です。');
   }
   directory.create({ intermediates: true, idempotent: true });
@@ -120,7 +143,7 @@ async function writeRecord(
   if (pending.exists) pending.delete();
   pending.create();
   const record: SavedRecord = {
-    version: 1, id, capturedAt: capturedAt.toISOString(), note, cardInfo, personId,
+    version: 1, id, capturedAt: capturedAt.toISOString(), note, cardInfo, ...links,
     lastMetOn: [
       capturedAt.getFullYear(), String(capturedAt.getMonth() + 1).padStart(2, '0'),
       String(capturedAt.getDate()).padStart(2, '0'),
