@@ -1,5 +1,5 @@
 import { Directory, File, Paths } from 'expo-file-system';
-import { emptyCardInfo, isCardInfo, normalizeIndustry, type CardInfo } from './cardInfo';
+import { emptyCardInfo, isCardInfo, normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 
 export type AudioClip = { uri: string; durationMillis: number };
 export type SavedRecord = {
@@ -10,6 +10,7 @@ export type SavedRecord = {
   photo: string | null;
   audio: { file: string; durationMillis: number }[];
   note?: string;
+  summary?: string;
   status?: 'draft';
   storageKey?: string;
   cardInfo?: CardInfo;
@@ -35,12 +36,28 @@ function validPersonId(id: unknown) {
   return id === undefined || (typeof id === 'string' && /^[a-zA-Z0-9-]+$/.test(id));
 }
 
-async function readRecord(directory: Directory, id = directory.name): Promise<SavedRecord> {
-  const record = JSON.parse(await new File(directory, 'record.json').text()) as SavedRecord;
+function edits(directory: Directory) {
+  return directory.list().filter((item): item is File => item instanceof File && /^edit-\d+\.json$/.test(item.name))
+    .sort((a, b) => revisionOf(b) - revisionOf(a));
+}
+
+function revisionOf(file: File) {
+  return Number(file.name.slice('edit-'.length, -'.json'.length));
+}
+
+function hasContent(record: SavedRecord) {
+  return record.photo || record.audio.length || record.note?.trim() || record.summary?.trim() ||
+    record.cardInfo?.name.trim() || record.cardInfo?.email.trim();
+}
+
+async function readRecord(directory: Directory, id = directory.name, latest = edits(directory)[0]): Promise<SavedRecord> {
+  const metadata = latest ?? new File(directory, 'record.json');
+  const record = JSON.parse(await metadata.text()) as SavedRecord;
   if (record.version !== 1 || record.id !== id ||
       typeof record.capturedAt !== 'string' || typeof record.lastMetOn !== 'string' ||
       (record.photo !== null && record.photo !== 'photo.jpg') || !Array.isArray(record.audio) ||
       (record.note !== undefined && typeof record.note !== 'string') ||
+      (record.summary !== undefined && typeof record.summary !== 'string') ||
       !validPersonId(record.personId) ||
       (record.serverCardId !== undefined && (!Number.isSafeInteger(record.serverCardId) || record.serverCardId <= 0)) ||
       (record.photoUploaded !== undefined && typeof record.photoUploaded !== 'boolean') ||
@@ -54,14 +71,14 @@ async function readRecord(directory: Directory, id = directory.name): Promise<Sa
   }
   const files = record.audio.map(clip => clip.file);
   if (record.photo) files.push(record.photo);
-  if ((!files.length && !record.note?.trim() && !record.cardInfo?.name.trim() && !record.cardInfo?.email.trim()) ||
-      files.some(name => !new File(directory, name).exists)) {
+  if (!hasContent(record) || files.some(name => !new File(directory, name).exists)) {
     throw new Error('記録のファイルが見つかりません。');
   }
-  if (!record.serverCardId && !record.status) {
-    const latest = industryFiles(directory)[0];
-    if (latest) {
-      const industry = JSON.parse(await latest.text());
+  // #25 の旧形式で保存された業界は、初回編集時に新しい版に引き継ぐ。
+  if (!latest && !record.serverCardId && !record.status) {
+    const industryFile = industryFiles(directory)[0];
+    if (industryFile) {
+      const industry = JSON.parse(await industryFile.text());
       if (typeof industry !== 'string') throw new Error('業界の形式を読み取れません。');
       record.cardInfo = { ...(record.cardInfo ?? emptyCardInfo), industry };
     }
@@ -78,22 +95,36 @@ function industryRevision(file: File) {
   return Number(file.name.slice('industry-'.length, -'.json'.length));
 }
 
-// 写真・録音・元の記録には触れず、書き込みが完了した業界だけを公開する。
-export async function updateLocalIndustry(accountKey: string, id: string, value: string): Promise<SavedRecord> {
+export function updateLocalIndustry(accountKey: string, id: string, value: string) {
+  return updateLocalRecord(accountKey, id, { kind: 'industry', text: value });
+}
+
+// 写真や録音は元のファイルを参照し続け、書き終わったメタデータだけを公開する。
+export async function updateLocalRecord(
+  accountKey: string, id: string, edit: Edit | { kind: 'industry'; text: string },
+): Promise<SavedRecord> {
   if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('記録IDが不正です。');
   const directory = new Directory(root(accountKey), id);
-  const record = await readRecord(directory);
-  if (record.serverCardId || record.status) throw new Error('端末内の確定済み名刺ではありません。');
-  const industry = normalizeIndustry(value);
-  const previous = industryFiles(directory);
-  const revision = previous.length ? industryRevision(previous[0]) + 1 : 1;
-  const pending = new File(directory, '.pending-industry');
-  await pending.write(JSON.stringify(industry));
-  await pending.move(new File(directory, 'industry-' + revision + '.json'));
+  const previous = edits(directory);
+  const record = await readRecord(directory, id, previous[0]);
+  if (record.status || (record.serverCardId && edit.kind !== 'note') ||
+      ('id' in edit && edit.id !== undefined)) throw new Error('端末内の編集対象ではありません。');
+  if (edit.kind === 'industry') {
+    record.cardInfo = { ...(record.cardInfo ?? emptyCardInfo), industry: normalizeIndustry(edit.text) };
+  } else if (edit.kind === 'card') {
+    record.cardInfo = { ...edit.info, industry: record.cardInfo?.industry };
+  } else {
+    record[edit.kind] = edit.text;
+  }
+  if (!hasContent(record)) throw new Error('記録の内容をすべて消すことはできません。');
+  const revision = previous.length ? revisionOf(previous[0]) + 1 : 1;
+  const pending = new File(directory, '.pending-edit');
+  await pending.write(JSON.stringify(record));
+  await pending.move(new File(directory, 'edit-' + revision + '.json'));
   for (const file of previous) {
     try { file.delete(); } catch { /* 古い版が残っても最新の版を優先する。 */ }
   }
-  return { ...record, cardInfo: { ...(record.cardInfo ?? emptyCardInfo), industry } };
+  return record;
 }
 
 export async function loadRecords(accountKey: string) {

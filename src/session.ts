@@ -1,7 +1,7 @@
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import type { ContactCard } from './sampleCards';
-import { isPendingName, normalizeIndustry } from './cardInfo';
+import { contactFields, isPendingName, normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 
 export type Session = {
   token: string;
@@ -99,17 +99,84 @@ export async function forgetSession() {
 }
 
 export type CardHistory = {
+  info: CardInfo;
   industry: string;
   conversations: { id: number; met_at: string; event_name?: string | null; summary?: string | null }[];
   notes: { id: number; body: string }[];
 };
 
-export async function loadCardHistory(session: Session, id: number, signal: AbortSignal): Promise<CardHistory> {
+function serverInfo(card: Record<string, string | null>): CardInfo {
+  if (!card.name?.trim()) throw new Error('名刺情報を取得できませんでした。');
+  return {
+    name: card.name, company: card.company ?? '', department: card.department ?? '',
+    job_title: card.job_title ?? '', email: card.email ?? '', phone: card.phone ?? '',
+  };
+}
+
+export async function loadCardHistory(session: Session, id: number, signal?: AbortSignal): Promise<CardHistory> {
   const detail = await request('/cards/' + id, { headers: bearer(session.token), signal });
   if (detail.id !== id || !Array.isArray(detail.conversations) || !Array.isArray(detail.notes)) {
     throw new Error('名刺の履歴を読み取れませんでした。');
   }
-  return { industry: normalizeIndustry(detail.industry), conversations: detail.conversations, notes: detail.notes };
+  return { info: serverInfo(detail), industry: normalizeIndustry(detail.industry),
+    conversations: detail.conversations, notes: detail.notes };
+}
+
+export class EditConflict extends Error {}
+
+// 同じ項目の変更だけを競合として扱う。応答が途切れた後、既に反映済みなら再送しない。
+export async function saveServerEdit(session: Session, cardId: number, before: CardHistory, edit: Edit): Promise<CardHistory> {
+  const current = await loadCardHistory(session, cardId);
+  async function patch(path: string, body: Record<string, string | null>) {
+    return request(path, {
+      method: 'PATCH', headers: { ...bearer(session.token), 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  }
+  if (edit.kind === 'card') {
+    const changes: Record<string, string | null> = {};
+    for (const { key } of contactFields) {
+      const value = edit.info[key]?.trim() ?? '';
+      if (value === before.info[key] || value === current.info[key]) continue;
+      if (before.info[key] !== current.info[key]) throw new EditConflict();
+      changes[key] = value || null;
+    }
+    if (!Object.keys(changes).length) return current;
+    const saved = await patch('/cards/' + cardId, changes);
+    if (saved.id !== cardId || Object.keys(changes).some(key => saved[key] !== changes[key])) {
+      throw new Error('名刺の保存を確認できませんでした。');
+    }
+    return { ...current, info: serverInfo(saved), industry: normalizeIndustry(saved.industry) };
+  }
+  const { id, text } = edit;
+  if (!id) throw new Error('対象のIDがありません。');
+  if (edit.kind === 'summary') {
+    const old = before.conversations.find(item => item.id === id);
+    const target = current.conversations.find(item => item.id === id);
+    if (!old || !target) throw new EditConflict();
+    const summary = text.trim() || null;
+    if (target.summary === summary) return current;
+    if (target.summary !== old.summary) throw new EditConflict();
+    // 原文・録音・日時には触れない。
+    const saved = await patch('/conversations/' + id, { summary });
+    if (saved.id !== id || saved.card_id !== cardId || saved.summary !== summary) {
+      throw new Error('要約の保存を確認できませんでした。');
+    }
+    target.summary = summary;
+  } else {
+    const old = before.notes.find(item => item.id === id);
+    const target = current.notes.find(item => item.id === id);
+    if (!old || !target) throw new EditConflict();
+    const body = text.trim();
+    if (target.body === body) return current;
+    if (target.body !== old.body) throw new EditConflict();
+    const saved = await patch('/notes/' + id, { body });
+    if (saved.id !== id || saved.card_id !== cardId || saved.body !== body) {
+      throw new Error('メモの保存を確認できませんでした。');
+    }
+    target.body = body;
+  }
+  return current;
 }
 
 export async function updateCardIndustry(session: Session, id: number, value: string) {

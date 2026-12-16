@@ -21,6 +21,7 @@ export type ContactCard = {
   department?: string | null;
   industry?: string;
   serverCardId?: number;
+  localRecordId?: string;
   isSample?: boolean;
 };
 

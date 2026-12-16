@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react';
 import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import type { ContactCard } from './sampleCards';
-import { loadCardHistory, Unauthorized, updateCardIndustry, type CardHistory, type Session } from './session';
-import { normalizeIndustry } from './cardInfo';
+import { loadCardHistory, saveServerEdit, Unauthorized, updateCardIndustry, type CardHistory, type Session } from './session';
+import { normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
+import { DetailEditor } from './DetailEditor';
 import { IndustryChoices } from './IndustryChoices';
 
 type AccountProps = { session: Session; expired: () => void };
@@ -58,16 +59,17 @@ function IndustryEditor({ value, save, setSaving, saving, expired }: {
   );
 }
 
-function ServerHistory({ id, session, expired, saving, setSaving }: AccountProps & {
-  id: number; saving: boolean; setSaving: (saving: boolean) => void;
-}) {
-  const [detail, setDetail] = useState<CardHistory>();
+function useServerHistory(session: Session, id: number | undefined, expired: () => void) {
+  const [loaded, setLoaded] = useState<{ id: number; detail: CardHistory }>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    setLoaded(undefined);
+    setFailed(false);
+    if (!id) return;
     const controller = new AbortController();
     loadCardHistory(session, id, controller.signal).then(result => {
-      if (!controller.signal.aborted) setDetail(result);
+      if (!controller.signal.aborted) setLoaded({ id, detail: result });
     }).catch(error => {
       if (controller.signal.aborted) return;
       if (error instanceof Unauthorized) expired();
@@ -75,9 +77,20 @@ function ServerHistory({ id, session, expired, saving, setSaving }: AccountProps
     });
     return () => controller.abort();
   }, [session, id, expired, attempt]);
+  return {
+    detail: loaded && loaded.id === id ? loaded.detail : undefined,
+    setDetail: (detail: CardHistory) => { if (id) setLoaded({ id, detail }); },
+    failed, retry: () => setAttempt(value => value + 1),
+  };
+}
+
+function ServerHistory({ id, session, expired, saving, setSaving, history }: AccountProps & {
+  id: number; saving: boolean; setSaving: (saving: boolean) => void; history: ReturnType<typeof useServerHistory>;
+}) {
+  const { detail, setDetail, failed, retry } = history;
   if (failed) return (
     <Pressable accessibilityRole="button" style={styles.sectionButton}
-      onPress={() => { setFailed(false); setAttempt(value => value + 1); }}>
+      onPress={retry}>
       <Text>業界・会話・メモを取得できませんでした。再読み込み</Text>
     </Pressable>
   );
@@ -103,21 +116,46 @@ function ServerHistory({ id, session, expired, saving, setSaving }: AccountProps
   );
 }
 
-export function CardDetailScreen({ card: personCard, onBack, session, expired, saveLocalIndustry }: AccountProps & {
+export function CardDetailScreen({ card: personCard, onBack, session, expired, saveLocalIndustry,
+  saveLocalEdit, reflectServerInfo }: AccountProps & {
   card: ContactCard; onBack: () => void;
   saveLocalIndustry: (id: string, industry: string) => Promise<void>;
+  saveLocalEdit: (id: string, edit: Edit) => Promise<void>;
+  reflectServerInfo: (id: number, info: CardInfo) => void;
 }) {
   const [selectedId, setSelectedId] = useState<ContactCard['id']>();
-  const card = personCard.history?.find(item => item.id === selectedId) ?? personCard.history?.[0] ?? personCard;
+  const selected = personCard.history?.find(item => item.id === selectedId) ?? personCard.history?.[0] ?? personCard;
+  const history = useServerHistory(session, selected.serverCardId, expired);
+  const info = history.detail?.info;
+  const card = info ? { ...selected, ...info, jobTitle: info.job_title } : selected;
   const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [photoOpen, setPhotoOpen] = useState(false);
   const [contactsOpen, setContactsOpen] = useState(false);
   const [photoFailed, setPhotoFailed] = useState(false);
+  async function save(edit: Edit) {
+    if (card.serverCardId && (edit.kind === 'card' || edit.id !== undefined)) {
+      if (!history.detail) throw new Error('名刺を読み込んでください。');
+      const next = await saveServerEdit(session, card.serverCardId, history.detail, edit);
+      history.setDetail(next);
+      reflectServerInfo(card.serverCardId, next.info);
+    } else {
+      if (!card.localRecordId) throw new Error('端末に記録がありません。');
+      await saveLocalEdit(card.localRecordId, edit);
+    }
+    setSaved(true);
+    setEditing(false);
+  }
+  const cancel = () => setEditing(false);
   return (
-    <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={() => { if (!saving) onBack(); }}>
+    <Modal visible animationType="slide" presentationStyle="fullScreen"
+      onRequestClose={() => { if (!saving) (editing ? cancel : onBack)(); }}>
       <SafeAreaProvider>
         <SafeAreaView style={styles.screen}>
           <View style={styles.page}>
+            {editing ? <DetailEditor card={card} detail={history.detail} save={save} cancel={cancel}
+              saving={saving} setSaving={setSaving} expired={expired} /> : <>
             <View style={styles.header}>
               <Pressable
                 accessibilityRole="button"
@@ -128,7 +166,14 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
                 <Text style={styles.backLabel}>戻る</Text>
               </Pressable>
               <Text accessibilityRole="header" style={styles.title}>名刺の詳細</Text>
+              {!card.isSample && (!card.serverCardId || history.detail) && (
+                <Pressable accessibilityRole="button" disabled={saving} style={styles.back}
+                  onPress={() => { setSaved(false); setEditing(true); }}>
+                  <Text style={styles.backLabel}>編集</Text>
+                </Pressable>
+              )}
             </View>
+            {saved && <Text accessibilityLiveRegion="polite" style={styles.secondary}>変更を保存しました</Text>}
             <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled"
               automaticallyAdjustKeyboardInsets>
               {card.isSample && <Text style={styles.secondary}>サンプルデータ</Text>}
@@ -139,7 +184,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
               {!!card.jobTitle && <Text selectable style={styles.company}>{card.jobTitle}</Text>}
               {card.serverCardId ? (
                 <ServerHistory key={card.serverCardId} id={card.serverCardId} session={session} expired={expired}
-                  saving={saving} setSaving={setSaving} />
+                  history={history} saving={saving} setSaving={setSaving} />
               ) : <View style={styles.summary}>
                 {!card.isSample && <IndustryEditor key={card.id} value={card.industry ?? ''} expired={expired}
                   saving={saving} setSaving={setSaving} save={industry => saveLocalIndustry(String(card.id), industry)} />}
@@ -162,7 +207,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
                     <Pressable key={item.id} accessibilityRole="button"
                       accessibilityState={{ selected: card.id === item.id }}
                       disabled={saving}
-                      onPress={() => { setSelectedId(item.id); setPhotoOpen(false); setContactsOpen(false); setPhotoFailed(false); }}
+                      onPress={() => { setSelectedId(item.id); setSaved(false); setPhotoOpen(false); setContactsOpen(false); setPhotoFailed(false); }}
                       style={styles.sectionButton}>
                       <View style={{ flex: 1 }}>
                         <Text style={styles.secondary}>{item.lastMetOn.replace(/-/g, '/')}　記録 {personCard.history!.length - index}</Text>
@@ -218,6 +263,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
                 </View>
               )}
             </ScrollView>
+            </>}
           </View>
         </SafeAreaView>
       </SafeAreaProvider>

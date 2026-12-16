@@ -21,6 +21,14 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const password = 'テスト +&=pass';
   let offline = false, rejectMe = false, rejectCards = false;
   let industry = '製造';
+  const server = {id: 4, name: '過去の氏名', company: '以前の会社', phone:'03-0000-0000', created_at: '2026-11-01T08:00:00Z'};
+  const conversations = [
+    {id: 21, card_id: 4, met_at: '2026-11-01T08:00:00Z', event_name: '展示会', summary: '初回の要約'},
+    {id: 22, card_id: 4, met_at: '2026-10-10T08:00:00Z', summary: '他の要約'},
+  ];
+  const notes = [{id:31, card_id:4, body:'初回のメモ'}, {id:32, card_id:4, body:'別のメモ'}];
+  const linked = {id:2, name:'確定済み', created_at:'2026-12-10T09:00:00Z'};
+  let dropResponse = false;
   const edits = [];
   const scopeReads = [];
   const modules = new Map();
@@ -43,25 +51,43 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     assert(['Bearer test-a', 'Bearer test-b'].includes(header));
     const who = header.slice(-1);
     if (pathname === '/users/me') return rejectMe ? reply(401) : reply(200, {id: who === 'a' ? 1 : 2, email: who + '@example.test'});
+    if (pathname === '/cards/2') {
+      if (options.method === 'PATCH') {
+        const changes = JSON.parse(options.body);
+        edits.push(changes);
+        Object.assign(linked, changes);
+      }
+      return reply(200, {...linked, conversations:[], notes:[]});
+    }
     if (pathname === '/cards/4') {
       assert.equal(who, 'a');
       if (options.method === 'PATCH') {
         const body = JSON.parse(options.body);
         edits.push(body);
-        industry = body.industry;
-        return reply(200, {id: 4, industry});
+        if ('industry' in body) industry = body.industry;
+        Object.assign(server, body);
+        return reply(200, {...server, industry});
       }
-      return reply(200, {id: 4, industry, conversations: [{id: 21, met_at: '2026-11-01T08:00:00Z', summary: '初回の要約'}],
-        notes: [{id: 31, body: '初回のメモ'}]});
+      return reply(200, structuredClone({...server, industry, conversations, notes}));
+    }
+    if (pathname === '/conversations/21' || pathname === '/notes/32') {
+      assert.equal(options.method, 'PATCH');
+      assert.equal(who, 'a');
+      const body = JSON.parse(options.body);
+      edits.push(body);
+      const target = pathname === '/notes/32' ? notes[1] : conversations[0];
+      Object.assign(target, body);
+      if (dropResponse) throw new TypeError('connection lost');
+      return reply(200, {...target});
     }
     assert.equal(pathname, '/cards');
     assert.equal(searchParams.get('limit'), '100');
     if (rejectCards) return reply(401);
     return reply(200, [
       {id: 1, name: who + '-server', company: null, created_at: '2026-12-10T09:00:00Z'},
-      {id: 2, name: '確定済み', created_at: '2026-12-10T09:00:00Z'},
+      {...linked, name: who === 'a' ? linked.name : '確定済み'},
       {id: 3, name: '読み取り下書き-12345678-1234-1234-1234-123456789abc', created_at: '2026-12-10T09:00:00Z'},
-      ...(who === 'a' ? [{id: 4, name: '過去の氏名', company: '以前の会社', created_at: '2026-11-01T08:00:00Z'}] : []),
+      ...(who === 'a' ? [server] : []),
     ]);
   }
 
@@ -80,6 +106,17 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name === 'react-native') return native;
       if (name === 'react-native-safe-area-context') return {SafeAreaView: 'SafeAreaView', SafeAreaProvider: 'SafeAreaProvider'};
       if (name.endsWith('/records')) return {
+        updateLocalRecord: async (key, id, edit) => {
+          assert(key.endsWith('-1'));
+          if (id === 'linked') {
+            assert.equal(edit.kind,'note');
+            return {id, serverCardId:2, lastMetOn:'2026-12-10', note:edit.text,
+              cardInfo:{name:'確定済み',company:''}};
+          }
+          assert.equal(id, 'second');
+          return {id, personId:'server-4', lastMetOn:'2026-12-14', note:edit.text,
+            cardInfo:{name:'現在の氏名', company:'新会社', industry:'教育'}};
+        },
         updateLocalIndustry: async (key, id, value) => {
           assert(key.endsWith('-1'));
           assert.equal(id, 'second');
@@ -98,7 +135,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
-      return load(relative + (/AccountGate|CardDetailScreen|IndustryChoices/.test(name) ? '.tsx' : '.ts'));
+      return load(relative + (/AccountGate|CardDetailScreen|IndustryChoices|CardInfoEditor|DetailEditor/.test(name) ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
       URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});
@@ -118,6 +155,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   t.after(async () => { if (ui) await act(async () => ui.unmount()); });
   const hasText = value => ui.root.findAllByType('Text').some(node => node.children.includes(value));
   const cards = () => ui.root.findByType('FlatList').props.data;
+  const input = label => ui.root.findByProps({accessibilityLabel:label}).props;
+  const type = (label, text) => act(async () => { input(label).onChangeText(text); });
   async function press(label) {
     const button = ui.root.findAllByType('Pressable').find(node => node.findAllByType('Text').some(text => text.children.includes(label)));
     assert(button && !button.props.disabled, label);
@@ -216,9 +255,104 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     assert.deepEqual(edits.at(-1), {industry: null});
     assert(hasText('未設定'));
   });
+  await t.test('edit only changed card fields, preserve newer values, cancel and retry offline', async () => {
+    await press('編集');
+    await press('名刺情報');
+    await type('氏名', 'キャンセル');
+    await press('キャンセル');
+    assert(hasText('過去の氏名'));
+    await press('編集');
+    await press('名刺情報');
+    await type('氏名', '  ');
+    await press('保存');
+    assert(hasText('氏名を入力してください。'));
+    await type('氏名', '訂正した氏名');
+    await type('電話番号', '');
+    server.company = '他端末から変更';
+    offline = true;
+    await press('保存');
+    assert.equal(input('氏名').value,'訂正した氏名');
+    offline = false;
+    await press('保存');
+    assert.deepEqual(edits.at(-1), {name:'訂正した氏名',phone:null});
+    assert(hasText('変更を保存しました') && hasText('他端末から変更'));
+    assert.equal(cards().find(c => c.id === 'server-4').history[1].name,'訂正した氏名');
+  });
+  await t.test('summary sends no transcript, lost response retries without a second write', async () => {
+    const count = edits.length;
+    await press('編集');
+    await press('会話の要約 1　2026/11/01 展示会');
+    await type('会話の要約','更新した要約');
+    dropResponse = true;
+    await press('保存');
+    assert.equal(input('会話の要約').value,'更新した要約');
+    dropResponse = false;
+    await press('保存');
+    assert.deepEqual(edits.slice(count),[{summary:'更新した要約'}]);
+    assert(hasText('更新した要約') && hasText('他の要約'));
+  });
+  await t.test('changing a specific note keeps sibling notes and detects a concurrent edit', async () => {
+    await press('編集');
+    await press('名刺のメモ 2');
+    await type('名刺のメモ','   ');
+    await press('保存');
+    assert(hasText('名刺のメモを入力してください。'));
+    await type('名刺のメモ','追記あり');
+    await press('保存');
+    assert.deepEqual(edits.at(-1), {body:'追記あり'});
+    assert(hasText('初回のメモ') && hasText('追記あり'));
+    const count = edits.length;
+    await press('編集');
+    await press('名刺のメモ 2');
+    await type('名刺のメモ','競合した下書き');
+    notes[1].body = '他端末のメモ';
+    await press('保存');
+    assert.equal(input('名刺のメモ').value, '競合した下書き');
+    assert.equal(edits.length, count);
+    await press('キャンセル');
+  });
   await press('開く');
   assert(hasText('再会のメモ') && !hasText('初回のメモ'));
+  await t.test('local memo stays on selected local record and reopening keeps server changes', async () => {
+    const count = edits.length;
+    await press('編集');
+    await press('自分のメモ');
+    await type('自分のメモ', '端末の追記');
+    await press('保存');
+    assert(hasText('端末の追記'));
+    assert.equal(edits.length,count);
+    await press('開く');
+    assert(hasText('訂正した氏名') && hasText('更新した要約') && hasText('他端末のメモ'));
+  });
   await press('戻る');
+  await t.test('linked OCR edits survive local memo edits and restart, and samples have no edit action', async () => {
+    async function openRow(item) {
+      const row = ui.root.findByType('FlatList').props.renderItem({item});
+      await act(async () => { row.props.onPress(); });
+    }
+    await openRow(cards().find(c => c.id === 'linked'));
+    await press('編集');
+    await press('名刺情報');
+    await type('氏名', 'OCR訂正後');
+    await press('保存');
+    assert.deepEqual(edits.at(-1),{name:'OCR訂正後'});
+    const count = edits.length;
+    await press('編集');
+    await press('自分のメモ');
+    await type('自分のメモ', '端末メモ');
+    await press('保存');
+    assert(hasText('端末メモ') && hasText('OCR訂正後'));
+    assert.equal(edits.length,count);
+    await press('戻る');
+    await restart();
+    await type('氏名・会社名で検索','OCR訂正後');
+    assert.equal(cards().length,1);
+    assert.equal(cards()[0].id,'linked');
+    await type('氏名・会社名で検索','');
+    await openRow(cards().find(c=>c.isSample));
+    assert(!hasText('編集'));
+    await press('戻る');
+  });
   await press('サインアウト');
   assert.equal(secure.size, 0);
   assert.equal(ui.root.findAllByType('FlatList').length, 0);

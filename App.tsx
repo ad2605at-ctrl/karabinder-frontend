@@ -4,8 +4,8 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
 import { sampleCards, type ContactCard } from './src/sampleCards';
-import { loadRecords, savedMediaUri, updateLocalIndustry, type SavedRecord } from './src/records';
-import { normalizeIndustry } from './src/cardInfo';
+import { loadRecords, savedMediaUri, updateLocalIndustry, updateLocalRecord, type SavedRecord } from './src/records';
+import { normalizeIndustry, type CardInfo, type Edit } from './src/cardInfo';
 import { searchCards } from './src/cardSearch';
 import { collectPeople } from './src/people';
 import { AccountGate } from './src/AccountGate';
@@ -13,7 +13,7 @@ import { loadAccountCards, Unauthorized, type Session } from './src/session';
 
 function savedCard(accountKey: string, record: SavedRecord): ContactCard {
   return {
-    id: record.id, name: record.cardInfo?.name.trim() || '',
+    id: record.id, localRecordId: record.id, name: record.cardInfo?.name.trim() || '',
     personId: record.personId, serverCardId: record.serverCardId, capturedAt: record.capturedAt,
     audioCount: record.audio?.length,
     company: record.cardInfo?.company.trim() || null, lastMetOn: record.lastMetOn,
@@ -23,6 +23,7 @@ function savedCard(accountKey: string, record: SavedRecord): ContactCard {
     thumbnail: record.photo ? { uri: savedMediaUri(accountKey, record, record.photo) } : undefined,
     isDraft: record.status === 'draft',
     note: record.note,
+    summary: record.summary,
   };
 }
 
@@ -101,7 +102,14 @@ function AccountList({ session, signOut, expired }: {
   }, [reloadRecords]);
   const linked = new Set(records.map(record => record.serverCardId).filter(id => id !== undefined));
   const remoteOnly = serverCards.filter(card => !card.serverCardId || !linked.has(card.serverCardId));
-  const localCards = records.map(record => savedCard(session.accountKey, record));
+  const byServerId = new Map(serverCards.map(card => [card.serverCardId, card]));
+  const localCards = records.map(record => {
+    const local = savedCard(session.accountKey, record);
+    const remote = record.serverCardId && !local.isDraft ? byServerId.get(record.serverCardId) : undefined;
+    // OCR確定後はサーバーの訂正を優先し、端末の写真・録音・メモと人物IDを維持する。
+    return remote ? { ...local, name: remote.name, company: remote.company, department: remote.department,
+      jobTitle: remote.jobTitle, email: remote.email, phone: remote.phone } : local;
+  });
   const people = collectPeople([...localCards, ...remoteOnly]);
   const personCards = people.map(person => ({
     ...person.cards[0], id: person.id, history: person.cards,
@@ -114,6 +122,22 @@ function AccountList({ session, signOut, expired }: {
   async function saveLocalIndustry(id: string, industry: string) {
     const updated = await updateLocalIndustry(session.accountKey, id, industry);
     setRecords(current => current.map(record => record.id === id ? updated : record));
+  }
+  async function saveLocalEdit(id: string, edit: Edit) {
+    const updated = await updateLocalRecord(session.accountKey, id, edit);
+    setRecords(current => current.map(record => {
+      if (record.id !== id) return record;
+      // OCR名刺の端末メモを変更しても、直前のサーバー側の訂正を古い値に戻さない。
+      return record.serverCardId ? { ...record, note: updated.note } : updated;
+    }));
+  }
+  function reflectServerInfo(id: number, info: CardInfo) {
+    const fields = { name: info.name, company: info.company || null, department: info.department,
+      jobTitle: info.job_title, email: info.email, phone: info.phone };
+    setServerCards(current => current.map(card => card.serverCardId === id ? { ...card, ...fields } : card));
+    // 新しくOCRで確定した名刺は次回の一覧取得までは端末側だけにある。
+    setRecords(current => current.map(record => record.serverCardId === id && !record.status
+      ? { ...record, cardInfo: { ...record.cardInfo, ...info } } : record));
   }
   const closeRegistration = (record?: SavedRecord) => {
     if (record) {
@@ -195,6 +219,7 @@ function AccountList({ session, signOut, expired }: {
         expired={expired} onDone={closeRegistration} />}
       {selectedCard && (
           <CardDetailScreen key={selectedCard.id} card={selectedCard} session={session}
+            saveLocalEdit={saveLocalEdit} reflectServerInfo={reflectServerInfo}
             expired={expired} saveLocalIndustry={saveLocalIndustry} onBack={() => setSelectedId(null)} />
       )}
     </>

@@ -1,14 +1,23 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { isCardInfo, normalizeIndustry, type CardInfo, type CardReader } from './cardInfo';
+import { contactFields, isCardInfo, normalizeIndustry, type CardInfo, type CardReader } from './cardInfo';
 import { IndustryChoices } from './IndustryChoices';
 
-const fields: { key: keyof CardInfo; label: string }[] = [
-  { key: 'name', label: '氏名' }, { key: 'company', label: '会社名' },
-  { key: 'department', label: '部署' },
-  { key: 'job_title', label: '役職' }, { key: 'email', label: 'メールアドレス' },
-  { key: 'phone', label: '電話番号' },
-];
+export function ContactFields({ value, onChange, disabled }: {
+  value: CardInfo; onChange: (value: CardInfo) => void; disabled: boolean;
+}) {
+  return <>{contactFields.map(({ key, label }) => (
+    <View key={key} style={styles.field}>
+      <Text>{label}</Text>
+      <TextInput accessibilityLabel={label} value={value[key] ?? ''}
+        maxLength={key === 'phone' ? 50 : 255}
+        editable={!disabled} onChangeText={text => onChange({ ...value, [key]: text })}
+        autoCapitalize={key === 'email' ? 'none' : 'sentences'}
+        keyboardType={key === 'email' ? 'email-address' : key === 'phone' ? 'phone-pad' : 'default'}
+        style={styles.input} />
+    </View>
+  ))}</>;
+}
 
 export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, onBusy, candidateCount, children }: {
   value: CardInfo; onChange: (value: CardInfo) => void; photoUri: string | null;
@@ -35,7 +44,7 @@ export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, 
       if (!isCardInfo(result)) throw new Error('Invalid OCR response');
       if (controller.signal.aborted) return;
       const updated = { ...value };
-      for (const { key } of fields) {
+      for (const { key } of contactFields) {
         const field = result[key]?.trim();
         if (field && !value[key]?.trim()) updated[key] = field;
       }
@@ -70,17 +79,7 @@ export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, 
           同じ人物の候補が{candidateCount}件あります。入力欄の下で登録先を選んでください。
         </Text>
       )}
-      {fields.map(({ key, label }) => (
-        <View key={key} style={styles.field}>
-          <Text>{label}</Text>
-          <TextInput accessibilityLabel={label} value={value[key] ?? ''}
-            maxLength={key === 'phone' ? 50 : 255}
-            editable={!disabled && !reading} onChangeText={text => onChange({ ...value, [key]: text })}
-            autoCapitalize={key === 'email' ? 'none' : 'sentences'}
-            keyboardType={key === 'email' ? 'email-address' : key === 'phone' ? 'phone-pad' : 'default'}
-            style={styles.input} />
-        </View>
-      ))}
+      <ContactFields value={value} onChange={onChange} disabled={disabled || reading} />
       <Text>業界</Text>
       <Pressable accessibilityRole="button" accessibilityState={{ expanded: industryOpen }}
         disabled={disabled || reading} onPress={() => setIndustryOpen(open => !open)} style={styles.industry}>

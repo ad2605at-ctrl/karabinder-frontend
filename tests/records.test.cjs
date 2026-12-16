@@ -53,6 +53,7 @@ function setup(t) {
     return {
       loadRecords: () => output.loadRecords(accountKey),
       updateLocalIndustry: (...args) => output.updateLocalIndustry(accountKey, ...args),
+      updateLocalRecord: (...args) => output.updateLocalRecord(accountKey, ...args),
       saveDraft: (...args) => output.saveDraft(accountKey, ...args),
       savedMediaUri: (...args) => output.savedMediaUri(accountKey, ...args),
       saveRecord: (...args) => output.saveRecord(accountKey, ...args),
@@ -67,6 +68,48 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+test('edits preserve old industry, other cards, account, files and the last successful revision', async t => {
+  const {store, load, photo, clips, fail} = setup(t);
+  const info = {name:'テスト', company:'旧会社', job_title:'', phone:'', email:''};
+  await store.saveRecord('edit', date, photo, clips, 'メモ', info, undefined, 'other');
+  await store.saveRecord('other', date, null, [], '別の名刺', info);
+  await load('test-2').saveRecord('edit', date, null, [], '別アカウント');
+  fs.writeFileSync(store.recordFileUri('edit','industry-3.json'), JSON.stringify('製造'));
+  const read = async () => (await load().loadRecords()).records.find(record => record.id === 'edit');
+  await store.updateLocalRecord('edit', {kind:'card',info:{...info,company:'新会社'}});
+  assert.equal((await read()).cardInfo.industry, '製造');
+  await store.updateLocalRecord('edit', {kind:'summary',text:'要約'});
+  await store.updateLocalIndustry('edit','教育');
+  for (const point of ['write','move']) {
+    fail(point);
+    await assert.rejects(store.updateLocalRecord('edit', {kind:'note',text:'変更後'}));
+    assert.equal((await read()).note, 'メモ');
+  }
+  fail('');
+  await store.updateLocalRecord('edit', {kind:'note',text:'変更後'});
+  const updated = await read();
+  assert.equal(updated.cardInfo.industry, '教育');
+  assert.equal(updated.cardInfo.company, '新会社');
+  assert.equal(updated.personId, 'other');
+  assert.equal(updated.summary, '要約');
+  assert.equal(updated.note, '変更後');
+  assert.equal((await load().loadRecords()).records.find(r=>r.id==='other').cardInfo.company,'旧会社');
+  assert.equal((await load('test-2').loadRecords()).records[0].note, '別アカウント');
+  assert.equal(fs.readFileSync(store.recordFileUri('edit','audio-0.m4a'),'utf8'),'synthetic-audio');
+  assert.equal(fs.readFileSync(store.recordFileUri('edit','photo.jpg'),'utf8'),'synthetic-photo');
+});
+
+test('linked cards allow only a local memo and emptying the sole record content is rejected', async t => {
+  const {store} = setup(t);
+  await store.saveRecord('linked',date,null,[],'端末メモ',undefined,17);
+  await assert.rejects(store.updateLocalRecord('linked',{kind:'note',id:4,text:'別メモ'}));
+  await assert.rejects(store.updateLocalRecord('linked',{kind:'summary',text:'要約'}));
+  await assert.rejects(store.updateLocalRecord('linked',{kind:'note',text:'   '}));
+  assert.equal((await store.loadRecords()).records[0].note,'端末メモ');
+  const updated = await store.updateLocalRecord('linked',{kind:'note',text:'変更後'});
+  assert.equal(updated.note,'変更後');
+  assert.equal(updated.serverCardId,17);
+});
 test('local industry edits survive restart and failed writes without modifying other records or media', async t => {
   const {store,load,photo,clips,fail} = setup(t);
   const info = {name:'テスト', company:'会社', job_title:'', phone:'', email:'', industry:'製造'};
