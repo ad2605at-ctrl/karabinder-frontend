@@ -10,6 +10,16 @@ export type CardInfo = {
 
 export const emptyCardInfo: CardInfo = { name: '', company: '', job_title: '', email: '', phone: '' };
 
+export type Edit =
+  | { kind: 'card'; info: CardInfo }
+  | { kind: 'note' | 'summary'; text: string; id?: number };
+
+export const contactFields = [
+  { key: 'name', label: '氏名' }, { key: 'company', label: '会社名' },
+  { key: 'department', label: '部署' }, { key: 'job_title', label: '役職' },
+  { key: 'email', label: 'メールアドレス' }, { key: 'phone', label: '電話番号' },
+] as const;
+
 export function normalizeIndustry(value?: string | null) {
   const name = value?.trim() ?? '';
   return name === '未設定' ? '' : name;
