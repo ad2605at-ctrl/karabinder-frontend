@@ -16,7 +16,9 @@ function savedCard(accountKey: string, record: SavedRecord): ContactCard {
   return {
     id: record.id, localRecordId: record.id, name: record.cardInfo?.name.trim() || '',
     personId: record.personId, serverCardId: record.serverCardId, capturedAt: record.capturedAt,
-    audioCount: record.audio?.length,
+    audioClips: record.audio?.map(clip => ({
+      uri: savedMediaUri(accountKey, record, clip.file), durationMillis: clip.durationMillis,
+    })),
     company: record.cardInfo?.company.trim() || null, lastMetOn: record.lastMetOn,
     email: record.cardInfo?.email, phone: record.cardInfo?.phone, jobTitle: record.cardInfo?.job_title,
     department: record.cardInfo?.department,

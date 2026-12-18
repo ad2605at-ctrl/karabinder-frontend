@@ -1,6 +1,7 @@
 export type Conversation = {
   id: number;
   card_id?: number;
+  audio_url?: string | null;
   met_at: string;
   event_name?: string | null;
   summary?: string | null;

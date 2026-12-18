@@ -13,7 +13,7 @@ export type Session = {
 
 export class Unauthorized extends Error {}
 
-function apiUrl() {
+export function apiUrl() {
   const value = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/+$/, '');
   if (!value || !/^https?:\/\//i.test(value)) {
     throw new Error('接続先が未設定です。EXPO_PUBLIC_API_URL を設定してアプリを再起動してください。');
@@ -116,12 +116,22 @@ function serverInfo(card: Record<string, string | null>): CardInfo {
 
 export async function loadCardHistory(session: Session, id: number, signal?: AbortSignal): Promise<CardHistory> {
   const detail = await request('/cards/' + id, { headers: bearer(session.token), signal });
-  if (detail.id !== id || !Array.isArray(detail.conversations) || !detail.conversations.every(isConversation) ||
+  if (detail.id !== id || !Array.isArray(detail.conversations) ||
+      !detail.conversations.every((item: unknown) => isConversation(item) && item.card_id === id) ||
       !Array.isArray(detail.notes)) {
     throw new Error('名刺の履歴を読み取れませんでした。');
   }
   return { info: serverInfo(detail), industry: normalizeIndustry(detail.industry),
     conversations: detail.conversations.sort(newestFirst), notes: detail.notes };
+}
+
+export async function loadTranscript(session: Session, cardId: number, id: number, signal: AbortSignal) {
+  const detail = await request('/conversations/' + id, { headers: bearer(session.token), signal });
+  if (detail.id !== id || detail.card_id !== cardId ||
+      (detail.transcript !== null && typeof detail.transcript !== 'string')) {
+    throw new Error('会話の原文を確認できませんでした。');
+  }
+  return detail.transcript as string | null;
 }
 
 export async function addServerConversation(
