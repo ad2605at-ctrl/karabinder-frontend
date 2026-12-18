@@ -3,6 +3,7 @@ import { FlatList, Image, Pressable, StatusBar, StyleSheet, Text, TextInput, Vie
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
+import { ExportScreen } from './src/ExportScreen';
 import { sampleCards, type ContactCard } from './src/sampleCards';
 import { loadRecords, savedMediaUri, updateLocalIndustry, updateLocalRecord, type SavedRecord } from './src/records';
 import { normalizeIndustry, type CardInfo, type Edit } from './src/cardInfo';
@@ -76,6 +77,7 @@ function AccountList({ session, signOut, expired }: {
   const [query, setQuery] = useState('');
   const list = useRef<FlatList<ContactCard>>(null);
   const [registrationOpen, setRegistrationOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [activeDraft, setActiveDraft] = useState<SavedRecord | undefined>();
   const [selectedId, setSelectedId] = useState<ContactCard['id'] | null>(null);
   const [records, setRecords] = useState<SavedRecord[]>([]);
@@ -232,6 +234,10 @@ function AccountList({ session, signOut, expired }: {
             )}
           />
           <View style={styles.footer}>
+            <Pressable accessibilityRole="button" disabled={loading} style={styles.exportButton}
+              onPress={() => { setNotice(''); setExportOpen(true); }}>
+              <Text style={styles.exportLabel}>CSV出力</Text>
+            </Pressable>
             <Pressable
               accessibilityRole="button"
               disabled={loading}
@@ -243,6 +249,9 @@ function AccountList({ session, signOut, expired }: {
           </View>
         </View>
       </SafeAreaView>
+      {exportOpen && <ExportScreen cards={completed.flatMap(person => person.history ?? [])}
+        session={session} expired={expired} initialQuery={query}
+        close={message => { setExportOpen(false); setNotice(message); }} />}
       {registrationOpen && <RegistrationScreen draft={activeDraft} people={people} session={session}
         expired={expired} onDone={closeRegistration} />}
       {selectedCard && (
@@ -331,11 +340,17 @@ const styles = StyleSheet.create({
     color: '#4f655a',
   },
   footer: {
+    flexDirection: 'row', justifyContent: 'center', gap: 12, flexWrap: 'wrap',
     alignItems: 'center',
     paddingVertical: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderColor: '#bdc8be',
   },
+  exportButton: {
+    minHeight: 48, justifyContent: 'center', paddingHorizontal: 18,
+    borderRadius: 24, borderWidth: 1, borderColor: '#205c4a',
+  },
+  exportLabel: { fontSize: 17, fontWeight: '600', color: '#205c4a' },
   registerButton: {
     minHeight: 48,
     minWidth: 136,
