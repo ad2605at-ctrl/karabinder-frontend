@@ -49,7 +49,9 @@ function setup(t) {
     const info = {};
     const infoSource = fs.readFileSync(path.join(__dirname, '../src/cardInfo.ts'), 'utf8');
     vm.runInNewContext(ts.transpileModule(infoSource, {compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText, {exports:info});
-    vm.runInNewContext(js, { exports: output, require: name => name === './cardInfo' ? info : ({ Directory, File, Paths: { document: base } }) });
+    const conversations = require('../src/conversations.ts');
+    vm.runInNewContext(js, { exports: output, require: name => name === './cardInfo' ? info :
+      name === './conversations' ? conversations : ({ Directory, File, Paths: { document: base } }) });
     return {
       loadRecords: () => output.loadRecords(accountKey),
       updateLocalIndustry: (...args) => output.updateLocalIndustry(accountKey, ...args),
@@ -68,6 +70,53 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+test('meeting times use local calendar days, accept number input and reject invalid dates', () => {
+  const {parseMeeting, conversationDate, newestFirst} = require('../src/conversations.ts');
+  const at = parseMeeting('２０２８０２２９', '０００５');
+  assert.equal(at, new Date(2028,1,29,0,5).toISOString());
+  assert.equal(conversationDate(at),'2028/02/29 00:05');
+  assert.equal(parseMeeting('2028-02-29','00:05'),at);
+  assert.equal(parseMeeting('2026/02/29','00:00'),null);
+  assert.equal(parseMeeting('2026/12/01','24:00'),null);
+  assert.equal(parseMeeting('2026/12/01','12:60'),null);
+  const sameDay = [{id:1,met_at:at},{id:2,met_at:at}].sort(newestFirst);
+  assert.equal(sameDay[0].id,2);
+});
+
+test('separate meeting IDs survive failures, restart and edits without replacing the original or other accounts', async t => {
+  const {store, load, photo, clips, fail} = setup(t);
+  const info = {name:'見本',company:'商事',job_title:'',phone:'',email:''};
+  await store.saveRecord('card',date,photo,clips,'初回メモ',info,undefined,'other');
+  await store.saveRecord('other',date,null,[],'別の名刺',info);
+  await load('test-2').saveRecord('card',date,null,[],'他のアカウント');
+  await store.updateLocalRecord('card',{kind:'summary',text:'初回の要約'});
+  const add = (met_at,summary) => store.updateLocalRecord('card',
+    {kind:'conversation', value:{met_at,event_name:'打ち合わせ',summary}});
+  const read = async () => (await load().loadRecords()).records.find(r=>r.id==='card');
+  const first = '2026-12-15T12:00:00Z', earlier = '2026-12-15T06:00:00Z';
+  await add(first,'契約');
+  fail('move');
+  await assert.rejects(add(earlier,'見積もり'));
+  assert.equal((await read()).conversations.length,1);
+  fail('');
+  await add(earlier,'見積もり');
+  await store.updateLocalRecord('card',{kind:'summary',id:2,text:'見積もり修正'});
+  await store.updateLocalIndustry('card','製造');
+  const saved = await read();
+  assert.deepEqual(Array.from(saved.conversations,c=>[c.id,c.summary]),[[1,'契約'],[2,'見積もり修正']]);
+  assert.equal(saved.capturedAt,date.toISOString());
+  assert.equal(saved.personId,'other');
+  assert.equal(saved.note,'初回メモ');
+  assert.equal(saved.summary,'初回の要約');
+  assert.equal(saved.cardInfo.company,'商事');
+  assert.equal(fs.readFileSync(store.recordFileUri('card','audio-0.m4a'),'utf8'),'synthetic-audio');
+  assert.equal(fs.readFileSync(store.recordFileUri('card','photo.jpg'),'utf8'),'synthetic-photo');
+  assert.equal((await load().loadRecords()).records.length,2);
+  assert.equal((await load().loadRecords()).records.find(r=>r.id==='other').conversations,undefined);
+  assert.equal((await load('test-2').loadRecords()).records[0].conversations,undefined);
+  await assert.rejects(add('invalid','不正な日付'));
+  await assert.rejects(store.updateLocalRecord('card',{kind:'summary',id:77,text:'対象なし'}));
+});
 test('edits preserve old industry, other cards, account, files and the last successful revision', async t => {
   const {store, load, photo, clips, fail} = setup(t);
   const info = {name:'テスト', company:'旧会社', job_title:'', phone:'', email:''};

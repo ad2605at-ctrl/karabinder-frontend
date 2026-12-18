@@ -29,12 +29,13 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const notes = [{id:31, card_id:4, body:'初回のメモ'}, {id:32, card_id:4, body:'別のメモ'}];
   const linked = {id:2, name:'確定済み', created_at:'2026-12-10T09:00:00Z'};
   let dropResponse = false;
+  let conversationPosts = 0;
   const edits = [];
   const scopeReads = [];
   const modules = new Map();
   const native = { StyleSheet: {create: value => value}, AppState: {addEventListener: () => ({remove() {}})} };
   for (const name of ['Text', 'TextInput', 'Pressable', 'ScrollView', 'View', 'StatusBar', 'FlatList', 'Modal', 'Image']) native[name] = name;
-  const reply = (status, data) => ({status, ok: status === 200, json: async () => data});
+  const reply = (status, data) => ({status, ok: status >= 200 && status < 300, json: async () => data});
   async function fetchApi(url, options) {
     const {pathname, searchParams} = new URL(url);
     if (offline) throw new TypeError('offline');
@@ -69,6 +70,16 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
         return reply(200, {...server, industry});
       }
       return reply(200, structuredClone({...server, industry, conversations, notes}));
+    }
+    if (pathname === '/cards/4/conversations') {
+      assert.equal(who,'a');
+      if (options.method !== 'POST') return reply(200, structuredClone(conversations));
+      const body = JSON.parse(options.body);
+      assert.deepEqual(Object.keys(body).sort(), ['event_name','met_at','summary']);
+      const added = {id:100 + ++conversationPosts, card_id:4, ...body};
+      conversations.unshift(added);
+      if (dropResponse) throw new TypeError('connection lost');
+      return reply(201, structuredClone(added));
     }
     if (pathname === '/conversations/21' || pathname === '/notes/32') {
       assert.equal(options.method, 'PATCH');
@@ -114,6 +125,10 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
               cardInfo:{name:'確定済み',company:''}};
           }
           assert.equal(id, 'second');
+          if (edit.kind === 'conversation') return {
+            id,personId:'server-4',lastMetOn:'2026-12-14',note:'端末の追記',
+            cardInfo:{name:'現在の氏名',company:'新会社'}, conversations:[{...edit.value,id:1}],
+          };
           return {id, personId:'server-4', lastMetOn:'2026-12-14', note:edit.text,
             cardInfo:{name:'現在の氏名', company:'新会社', industry:'教育'}};
         },
@@ -135,7 +150,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
-      return load(relative + (/AccountGate|CardDetailScreen|IndustryChoices|CardInfoEditor|DetailEditor/.test(name) ? '.tsx' : '.ts'));
+      return load(relative + (/AccountGate|CardDetailScreen|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm/.test(name) ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
       URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});
@@ -281,7 +296,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   await t.test('summary sends no transcript, lost response retries without a second write', async () => {
     const count = edits.length;
     await press('編集');
-    await press('会話の要約 1　2026/11/01 展示会');
+    await press('会話の要約 1　' + load('src/conversations.ts').conversationDate(conversations[0].met_at) + ' 展示会');
     await type('会話の要約','更新した要約');
     dropResponse = true;
     await press('保存');
@@ -324,6 +339,65 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     await press('開く');
     assert(hasText('訂正した氏名') && hasText('更新した要約') && hasText('他端末のメモ'));
   });
+  await t.test('add to a particular server card, recover after a lost response and switch between dates', async () => {
+    await press('＋ 会話を追加');
+    assert(hasText('この名刺の会話をサーバーに保存'));
+    await type('会った日','2026/02/30');
+    await type('会話の要約','保存しない');
+    await press('保存');
+    assert.equal(conversationPosts,0);
+    await press('キャンセル');
+    assert(!hasText('保存しない'));
+    await press('＋ 会話を追加');
+    await type('会った日','20261217');
+    await type('時刻','0030');
+    await type('イベント名','商談');
+    await type('会話の要約','二回目の相談');
+    dropResponse = true;
+    await press('保存');
+    assert.equal(input('会話の要約').value,'二回目の相談');
+    assert.equal(conversationPosts,1);
+    dropResponse = false;
+    await press('保存');
+    assert.equal(conversationPosts,1);
+    assert(hasText('会話を追加しました') && hasText('二回目の相談'));
+    assert.equal(conversations[0].met_at,new Date(2026,11,17,0,30).toISOString());
+    assert.equal(cards().find(c=>c.id==='server-4').lastMetOn,'2026-12-17');
+    await press('展示会');
+    assert(hasText('更新した要約') && !hasText('二回目の相談'));
+    await press('2026/12/17 00:30');
+    assert(hasText('二回目の相談') && !hasText('更新した要約'));
+    await press('＋ 会話を追加');
+    await type('会った日','2026/12/17');
+    await type('時刻','14:30');
+    await type('イベント名','再訪');
+    await type('会話の要約','見積を渡した');
+    await press('保存');
+    assert(hasText('見積を渡した'));
+    assert.equal(conversationPosts,2);
+    assert.equal(conversations.length,4);
+    assert(hasText('他端末のメモ'));
+  });
+  await t.test('local conversations stay separate from original notes and remote card on the same person', async () => {
+    await press('開く');
+    assert(!hasText('見積を渡した'));
+    await press('＋ 会話を追加');
+    assert(hasText('この名刺の会話を端末に保存'));
+    await type('会った日','2026/12/18');
+    await type('時刻','18:00');
+    await type('イベント名','端末の商談');
+    await type('会話の要約','端末の再会');
+    await press('保存');
+    assert(hasText('端末の再会') && !hasText('端末の追記'));
+    await press('登録時の記録');
+    assert(hasText('端末の追記') && !hasText('端末の再会'));
+    assert.equal(cards().find(c=>c.id==='server-4').history.length,2);
+    assert.equal(conversationPosts,2);
+    await press('開く');
+    assert(hasText('見積を渡した') && !hasText('端末の再会'));
+    await press('2026/12/17 00:30');
+    assert(hasText('二回目の相談'));
+  });
   await press('戻る');
   await t.test('linked OCR edits survive local memo edits and restart, and samples have no edit action', async () => {
     async function openRow(item) {
@@ -351,6 +425,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     await type('氏名・会社名で検索','');
     await openRow(cards().find(c=>c.isSample));
     assert(!hasText('編集'));
+    assert(!hasText('＋ 会話を追加'));
     await press('戻る');
   });
   await press('サインアウト');

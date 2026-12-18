@@ -1,6 +1,7 @@
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import type { ContactCard } from './sampleCards';
+import { isConversation, newestFirst, type Conversation, type NewConversation } from './conversations';
 import { contactFields, isPendingName, normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 
 export type Session = {
@@ -101,7 +102,7 @@ export async function forgetSession() {
 export type CardHistory = {
   info: CardInfo;
   industry: string;
-  conversations: { id: number; met_at: string; event_name?: string | null; summary?: string | null }[];
+  conversations: Conversation[];
   notes: { id: number; body: string }[];
 };
 
@@ -115,11 +116,39 @@ function serverInfo(card: Record<string, string | null>): CardInfo {
 
 export async function loadCardHistory(session: Session, id: number, signal?: AbortSignal): Promise<CardHistory> {
   const detail = await request('/cards/' + id, { headers: bearer(session.token), signal });
-  if (detail.id !== id || !Array.isArray(detail.conversations) || !Array.isArray(detail.notes)) {
+  if (detail.id !== id || !Array.isArray(detail.conversations) || !detail.conversations.every(isConversation) ||
+      !Array.isArray(detail.notes)) {
     throw new Error('名刺の履歴を読み取れませんでした。');
   }
   return { info: serverInfo(detail), industry: normalizeIndustry(detail.industry),
-    conversations: detail.conversations, notes: detail.notes };
+    conversations: detail.conversations.sort(newestFirst), notes: detail.notes };
+}
+
+export async function addServerConversation(
+  session: Session, cardId: number, before: CardHistory, value: NewConversation, retry: boolean,
+) {
+  const path = '/cards/' + cardId + '/conversations';
+  const headers = bearer(session.token);
+  let items = before.conversations;
+  // POSTの応答だけが届かなかった場合、再試行前に新しく増えた会話を照合する。
+  if (retry) {
+    const latest = await request(path, { headers });
+    if (!Array.isArray(latest) || !latest.every(item => isConversation(item) && item.card_id === cardId)) {
+      throw new Error('会話履歴を確認できませんでした。');
+    }
+    items = latest.sort(newestFirst);
+    const known = new Set(before.conversations.map(item => item.id));
+    const found = items.find(item => !known.has(item.id) && Date.parse(item.met_at) === Date.parse(value.met_at)
+      && item.event_name === value.event_name && item.summary === value.summary);
+    if (found) return { conversations: items, selectedId: found.id };
+  }
+  const result = await request(path, {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(value),
+  });
+  if (result.card_id !== cardId || !isConversation(result) || items.some(item => item.id === result.id)) {
+    throw new Error('会話の登録を確認できませんでした。');
+  }
+  return { conversations: [result, ...items].sort(newestFirst), selectedId: result.id };
 }
 
 export class EditConflict extends Error {}
@@ -201,6 +230,7 @@ export async function loadAccountCards(session: Session): Promise<ContactCard[]>
         department: card.department, jobTitle: card.job_title,
         email: card.email, phone: card.phone,
         capturedAt: card.captured_at ?? card.created_at,
+        lastConversationAt: card.last_met_at ?? undefined,
         lastMetOn: (card.captured_at ?? card.created_at).slice(0, 10),
         dateLabel: card.captured_at ? '撮影日' : '登録日',
         thumbnail: card.image_url ? {

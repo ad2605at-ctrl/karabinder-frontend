@@ -8,6 +8,7 @@ import { loadRecords, savedMediaUri, updateLocalIndustry, updateLocalRecord, typ
 import { normalizeIndustry, type CardInfo, type Edit } from './src/cardInfo';
 import { searchCards } from './src/cardSearch';
 import { collectPeople } from './src/people';
+import { localDay, type NewConversation } from './src/conversations';
 import { AccountGate } from './src/AccountGate';
 import { loadAccountCards, Unauthorized, type Session } from './src/session';
 
@@ -24,6 +25,8 @@ function savedCard(accountKey: string, record: SavedRecord): ContactCard {
     isDraft: record.status === 'draft',
     note: record.note,
     summary: record.summary,
+    conversations: record.conversations,
+    lastConversationAt: record.conversations?.[0]?.met_at,
   };
 }
 
@@ -108,17 +111,40 @@ function AccountList({ session, signOut, expired }: {
     const remote = record.serverCardId && !local.isDraft ? byServerId.get(record.serverCardId) : undefined;
     // OCR確定後はサーバーの訂正を優先し、端末の写真・録音・メモと人物IDを維持する。
     return remote ? { ...local, name: remote.name, company: remote.company, department: remote.department,
-      jobTitle: remote.jobTitle, email: remote.email, phone: remote.phone } : local;
+      jobTitle: remote.jobTitle, email: remote.email, phone: remote.phone,
+      lastConversationAt: remote.lastConversationAt } : local;
   });
   const people = collectPeople([...localCards, ...remoteOnly]);
-  const personCards = people.map(person => ({
-    ...person.cards[0], id: person.id, history: person.cards,
-    name: person.cards.find(card => card.name)?.name || '氏名未登録',
-  }));
+  const personCards = people.map(person => {
+    const latest = person.cards.reduce((last, card) =>
+      card.lastConversationAt ? Math.max(last, Date.parse(card.lastConversationAt)) : last, -Infinity);
+    const day = Number.isFinite(latest) ? localDay(new Date(latest)) : '';
+    const first = person.cards[0];
+    return {
+      ...first, id: person.id, history: person.cards,
+      name: person.cards.find(card => card.name)?.name || '氏名未登録',
+      ...(day >= first.lastMetOn ? { lastMetOn: day, dateLabel: '最後に会った日' } : {}),
+    };
+  });
   const completed = [...personCards, ...sampleCards]
     .sort((a, b) => b.lastMetOn.localeCompare(a.lastMetOn));
   const cards = [...localCards.filter(card => card.isDraft), ...completed];
   const selectedCard = completed.find(card => card.id === selectedId);
+  async function addLocalConversation(id: string, value: NewConversation) {
+    const updated = await updateLocalRecord(session.accountKey, id, { kind: 'conversation', value });
+    setRecords(current => current.map(record => record.id === id ? updated : record));
+    return updated.conversations!.reduce((max, item) => Math.max(max, item.id), 0);
+  }
+  function reflectMeeting(id: number, lastConversationAt: string) {
+    // 新規OCR名刺は次の一覧取得まで手元の記録にしかない。
+    setServerCards(current => {
+      if (current.some(card => card.serverCardId === id)) {
+        return current.map(card => card.serverCardId === id ? { ...card, lastConversationAt } : card);
+      }
+      const card = localCards.find(item => item.serverCardId === id);
+      return card ? [...current, { ...card, lastConversationAt }] : current;
+    });
+  }
   async function saveLocalIndustry(id: string, industry: string) {
     const updated = await updateLocalIndustry(session.accountKey, id, industry);
     setRecords(current => current.map(record => record.id === id ? updated : record));
@@ -219,6 +245,7 @@ function AccountList({ session, signOut, expired }: {
         expired={expired} onDone={closeRegistration} />}
       {selectedCard && (
           <CardDetailScreen key={selectedCard.id} card={selectedCard} session={session}
+            addLocalConversation={addLocalConversation} reflectMeeting={reflectMeeting}
             saveLocalEdit={saveLocalEdit} reflectServerInfo={reflectServerInfo}
             expired={expired} saveLocalIndustry={saveLocalIndustry} onBack={() => setSelectedId(null)} />
       )}
