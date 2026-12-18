@@ -1,4 +1,5 @@
 import type { ImageSourcePropType } from 'react-native';
+import type { Conversation } from './conversations';
 
 export type ContactCard = {
   id: number | string;
@@ -22,6 +23,8 @@ export type ContactCard = {
   industry?: string;
   serverCardId?: number;
   localRecordId?: string;
+  conversations?: Conversation[];
+  lastConversationAt?: string;
   isSample?: boolean;
 };
 

@@ -68,7 +68,7 @@ async function setup(t, responses, draft, people = []) {
     const status = typeof response === 'number' ? response : 200;
     return { status, ok: status === 200, json: async () => response };
   }
-  for (const file of ['cardInfo.ts', 'session.ts', 'cardOcr.ts', 'people.ts', 'PersonCandidates.tsx',
+  for (const file of ['cardInfo.ts', 'conversations.ts', 'session.ts', 'cardOcr.ts', 'people.ts', 'PersonCandidates.tsx',
     'IndustryChoices.tsx', 'CardInfoEditor.tsx', 'RegistrationScreen.tsx']) {
     const source = fs.readFileSync(path.join(__dirname, '..', 'src', file), 'utf8');
     const js = ts.transpileModule(source, { compilerOptions: {

@@ -1,4 +1,5 @@
 import { Directory, File, Paths } from 'expo-file-system';
+import { isConversation, newestFirst, type Conversation, type NewConversation } from './conversations';
 import { emptyCardInfo, isCardInfo, normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 
 export type AudioClip = { uri: string; durationMillis: number };
@@ -11,6 +12,7 @@ export type SavedRecord = {
   audio: { file: string; durationMillis: number }[];
   note?: string;
   summary?: string;
+  conversations?: Conversation[];
   status?: 'draft';
   storageKey?: string;
   cardInfo?: CardInfo;
@@ -46,7 +48,7 @@ function revisionOf(file: File) {
 }
 
 function hasContent(record: SavedRecord) {
-  return record.photo || record.audio.length || record.note?.trim() || record.summary?.trim() ||
+  return record.photo || record.audio.length || record.note?.trim() || record.summary?.trim() || record.conversations?.length ||
     record.cardInfo?.name.trim() || record.cardInfo?.email.trim();
 }
 
@@ -58,6 +60,8 @@ async function readRecord(directory: Directory, id = directory.name, latest = ed
       (record.photo !== null && record.photo !== 'photo.jpg') || !Array.isArray(record.audio) ||
       (record.note !== undefined && typeof record.note !== 'string') ||
       (record.summary !== undefined && typeof record.summary !== 'string') ||
+      (record.conversations !== undefined && (!Array.isArray(record.conversations) ||
+        !record.conversations.every(isConversation))) ||
       !validPersonId(record.personId) ||
       (record.serverCardId !== undefined && (!Number.isSafeInteger(record.serverCardId) || record.serverCardId <= 0)) ||
       (record.photoUploaded !== undefined && typeof record.photoUploaded !== 'boolean') ||
@@ -101,15 +105,26 @@ export function updateLocalIndustry(accountKey: string, id: string, value: strin
 
 // 写真や録音は元のファイルを参照し続け、書き終わったメタデータだけを公開する。
 export async function updateLocalRecord(
-  accountKey: string, id: string, edit: Edit | { kind: 'industry'; text: string },
+  accountKey: string, id: string, edit: Edit | { kind: 'industry'; text: string } |
+    { kind: 'conversation'; value: NewConversation },
 ): Promise<SavedRecord> {
   if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('記録IDが不正です。');
   const directory = new Directory(root(accountKey), id);
   const previous = edits(directory);
   const record = await readRecord(directory, id, previous[0]);
   if (record.status || (record.serverCardId && edit.kind !== 'note') ||
-      ('id' in edit && edit.id !== undefined)) throw new Error('端末内の編集対象ではありません。');
-  if (edit.kind === 'industry') {
+      (edit.kind === 'note' && edit.id !== undefined)) throw new Error('端末内の編集対象ではありません。');
+  if (edit.kind === 'conversation') {
+    const items = record.conversations ?? [];
+    const newId = items.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+    const item = { ...edit.value, id: newId };
+    if (!isConversation(item)) throw new Error('会話の内容を確認してください。');
+    record.conversations = [item, ...items].sort(newestFirst);
+  } else if (edit.kind === 'summary' && edit.id !== undefined) {
+    const item = record.conversations?.find(conversation => conversation.id === edit.id);
+    if (!item) throw new Error('会話が見つかりません。');
+    item.summary = edit.text.trim() || null;
+  } else if (edit.kind === 'industry') {
     record.cardInfo = { ...(record.cardInfo ?? emptyCardInfo), industry: normalizeIndustry(edit.text) };
   } else if (edit.kind === 'card') {
     record.cardInfo = { ...edit.info, industry: record.cardInfo?.industry };

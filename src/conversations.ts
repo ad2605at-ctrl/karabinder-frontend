@@ -1,0 +1,56 @@
+export type Conversation = {
+  id: number;
+  card_id?: number;
+  met_at: string;
+  event_name?: string | null;
+  summary?: string | null;
+};
+
+export type NewConversation = {
+  met_at: string;
+  event_name: string | null;
+  summary: string | null;
+};
+
+export function newestFirst(a: Conversation, b: Conversation) {
+  return Date.parse(b.met_at) - Date.parse(a.met_at) || b.id - a.id;
+}
+
+function two(value: number) {
+  return String(value).padStart(2, '0');
+}
+
+// APIのUTC日時を端末の暦日に戻す。深夜の会話も一覧と詳細で同じ日に表示する。
+export function localDay(date: Date) {
+  return [date.getFullYear(), two(date.getMonth() + 1), two(date.getDate())].join('-');
+}
+
+export function localTime(date: Date) {
+  return two(date.getHours()) + ':' + two(date.getMinutes());
+}
+
+export function conversationDate(value: string) {
+  const date = new Date(value);
+  return localDay(date).replace(/-/g, '/') + ' ' + localTime(date);
+}
+
+export function parseMeeting(day: string, time: string) {
+  const parts = /^(\d{4})[-/]?(\d{2})[-/]?(\d{2})$/.exec(day.normalize('NFKC').trim());
+  const clock = /^(\d{1,2}):?(\d{2})$/.exec(time.normalize('NFKC').trim());
+  if (!parts || !clock) return null;
+  const [, year, month, date] = parts.map(Number);
+  const [, hour, minute] = clock.map(Number);
+  const meeting = new Date(year, month - 1, date, hour, minute);
+  if (meeting.getFullYear() !== year || meeting.getMonth() !== month - 1 || meeting.getDate() !== date ||
+      meeting.getHours() !== hour || meeting.getMinutes() !== minute) return null;
+  return meeting.toISOString();
+}
+
+export function isConversation(value: unknown): value is Conversation {
+  if (!value || typeof value !== 'object') return false;
+  const item = value as Conversation;
+  return Number.isSafeInteger(item.id) && item.id > 0 &&
+    typeof item.met_at === 'string' && Number.isFinite(Date.parse(item.met_at)) &&
+    (item.event_name == null || typeof item.event_name === 'string') &&
+    (item.summary == null || typeof item.summary === 'string');
+}

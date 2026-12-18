@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ContactFields } from './CardInfoEditor';
+import { conversationDate } from './conversations';
 import { contactFields, isPendingName, type Edit } from './cardInfo';
 import { EditConflict, Unauthorized, type CardHistory } from './session';
 import type { ContactCard } from './sampleCards';
@@ -20,7 +21,7 @@ export function DetailEditor({ card, detail, save, cancel, expired, saving, setS
   };
   const title = !draft ? '編集する項目' : draft.kind === 'card' ? '名刺情報' :
     draft.kind === 'summary' ? '会話の要約' : draft.id ? '名刺のメモ' : '自分のメモ';
-  const serverTarget = draft?.kind === 'card' ? card.serverCardId : draft?.id;
+  const serverTarget = card.serverCardId && (draft?.kind === 'card' || draft?.id);
 
   async function submit() {
     if (!draft || submitting.current) return;
@@ -86,14 +87,15 @@ export function DetailEditor({ card, detail, save, cancel, expired, saving, setS
         <Text style={styles.preview}>{info.name || '氏名未登録'}　{info.company}</Text>
         {!draft ? <>
           {option('名刺情報', '氏名・会社名・部署・役職・メールアドレス・電話番号', { kind: 'card', info })}
+          {(detail?.conversations ?? card.conversations ?? []).map((item, index) => option(
+            '会話の要約 ' + (index + 1) + '　' + conversationDate(item.met_at) + ' ' + (item.event_name ?? ''),
+            item.summary ?? '', { kind: 'summary', id: item.id, text: item.summary ?? '' }))}
           {detail ? <>
-            {detail.conversations.map((item, index) => option(
-              '会話の要約 ' + (index + 1) + '　' + item.met_at.slice(0, 10).replace(/-/g, '/') + ' ' + (item.event_name ?? ''),
-              item.summary ?? '', { kind: 'summary', id: item.id, text: item.summary ?? '' }))}
             {!detail.conversations.length && <Text style={styles.preview}>サーバーに編集できる会話はありません。</Text>}
             {detail.notes.map((item, index) => option('名刺のメモ ' + (index + 1), item.body,
               { kind: 'note', id: item.id, text: item.body }))}
-          </> : option('会話の要約', card.summary ?? '', { kind: 'summary', text: card.summary ?? '' })}
+          </> : option(card.conversations?.length ? '登録時の要約' : '会話の要約', card.summary ?? '',
+            { kind: 'summary', text: card.summary ?? '' })}
           {card.localRecordId && option('自分のメモ', card.note ?? '', { kind: 'note', text: card.note ?? '' })}
         </> : <>
           <Text style={styles.preview}>{serverTarget ? 'サーバーに保存' : 'この端末に保存'}</Text>
