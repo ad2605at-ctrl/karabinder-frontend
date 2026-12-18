@@ -4,6 +4,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import type { ContactCard } from './sampleCards';
 import { addServerConversation, loadCardHistory, saveServerEdit, Unauthorized, updateCardIndustry, type CardHistory, type Session } from './session';
 import { ConversationForm } from './ConversationForm';
+import { ConversationDetails } from './ConversationDetails';
 import { conversationDate, newestFirst, type Conversation, type NewConversation } from './conversations';
 import { normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 import { DetailEditor } from './DetailEditor';
@@ -106,13 +107,12 @@ function ServerHistory({ id, session, expired, saving, setSaving, history, child
           setDetail({ ...detail, industry });
         }} />
       {children}
-      {!!detail.notes.length && <Text accessibilityRole="header" style={styles.sectionTitle}>名刺のメモ</Text>}
-      {detail.notes.map(note => <Text key={note.id} selectable style={styles.body}>{note.body}</Text>)}
     </View>
   );
 }
 
-function ConversationHistory({ items, selected, select, add, saving }: {
+function ConversationHistory({ items, selected, select, add, saving, children }: {
+  children: React.ReactNode;
   items: Conversation[]; selected?: Conversation; select: (id: number) => void; add: () => void; saving: boolean;
 }) {
   return <>
@@ -122,13 +122,15 @@ function ConversationHistory({ items, selected, select, add, saving }: {
         <Text style={styles.saveLabel}>＋ 会話を追加</Text>
       </Pressable>
     </View>
-    {selected ? <>
+    {selected ?
       <View style={styles.current}>
         <Text style={styles.secondary}>{conversationDate(selected.met_at)}　{selected.event_name}</Text>
         <Text accessibilityRole="header" style={styles.sectionTitle}>会話の要約</Text>
         <Text selectable style={styles.body}>{selected.summary?.trim() || '要約はまだ生成されていません。'}</Text>
       </View>
-      {items.length > 1 && items.map(item => {
+      : <Text style={styles.secondary}>まだ会話がありません。</Text>}
+    {children}
+    {selected && items.length > 1 && items.map(item => {
         const active = item.id === selected.id;
         return (
           <Pressable key={item.id} accessibilityRole="button" disabled={saving}
@@ -141,7 +143,6 @@ function ConversationHistory({ items, selected, select, add, saving }: {
           </Pressable>
         );
       })}
-    </> : <Text style={styles.secondary}>まだ会話がありません。</Text>}
   </>;
 }
 
@@ -169,7 +170,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
   const [photoFailed, setPhotoFailed] = useState(false);
   const items = [...(history.detail?.conversations ?? card.conversations ?? [])];
   // ID 0 は端末の登録時の記録。従来のメモ・録音・要約を追加分と区別する。
-  if (!card.serverCardId && (card.summary || card.note || card.audioCount)) {
+  if (card.summary || card.note || card.audioClips?.length) {
     const original = new Date(card.capturedAt ?? card.lastMetOn + 'T00:00:00');
     original.setSeconds(0, 0);
     items.push({ id: 0, met_at: original.toISOString(),
@@ -177,10 +178,13 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
     items.sort(newestFirst);
   }
   const meeting = items.find(item => item.id === meetingId) ?? items[0];
-  const showOriginal = !!card.serverCardId || !meeting?.id;
+  const details = <ConversationDetails key={card.id + ':' + (meeting?.id ?? 'none')}
+    session={session} expired={expired} card={card} meeting={meeting} notes={history.detail?.notes} />;
   const conversations = <ConversationHistory items={items} selected={meeting} saving={saving}
     add={() => { setNotice(''); setMode('add'); }}
-    select={id => { setMeetingId(id); setNotice(''); scroll.current?.scrollTo({ y: 0 }); }} />;
+    select={id => { setMeetingId(id); setNotice(''); scroll.current?.scrollTo({ y: 0 }); }}>
+    {details}
+  </ConversationHistory>;
   async function add(value: NewConversation, retry: boolean) {
     if (card.serverCardId && history.detail) {
       const result = await addServerConversation(session, card.serverCardId, history.detail, value, retry);
@@ -206,7 +210,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
       await saveLocalEdit(card.localRecordId, edit);
     }
     if (edit.kind === 'summary') setMeetingId(edit.id ?? 0);
-    if (edit.kind === 'note' && !card.serverCardId) setMeetingId(0);
+    if (edit.kind === 'note' && edit.id === undefined) setMeetingId(0);
     setNotice('変更を保存しました');
     setMode('detail');
   }
@@ -256,15 +260,9 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
                 {card.isSample ? <>
                   <Text accessibilityRole="header" style={styles.sectionTitle}>会話の要約</Text>
                   <Text selectable style={styles.body}>{card.summary || '要約はまだ生成されていません。'}</Text>
+                  {details}
                 </> : conversations}
               </View>}
-              {showOriginal && !!card.audioCount && <Text style={styles.secondary}>保存済みの録音 {card.audioCount}件</Text>}
-              {showOriginal && !!card.note && (
-                <View style={styles.summary}>
-                  <Text accessibilityRole="header" style={styles.sectionTitle}>自分のメモ</Text>
-                  <Text selectable style={styles.body}>{card.note}</Text>
-                </View>
-              )}
               {!!personCard.history && personCard.history.length > 1 && (
                 <View style={styles.summary}>
                   <Text accessibilityRole="header" style={styles.sectionTitle}>名刺・会話の履歴</Text>

@@ -23,7 +23,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   let industry = '製造';
   const server = {id: 4, name: '過去の氏名', company: '以前の会社', phone:'03-0000-0000', created_at: '2026-11-01T08:00:00Z'};
   const conversations = [
-    {id: 21, card_id: 4, met_at: '2026-11-01T08:00:00Z', event_name: '展示会', summary: '初回の要約'},
+    {id: 21, card_id: 4, met_at: '2026-11-01T08:00:00Z', event_name: '展示会', summary: '初回の要約',
+      audio_url:'/conversations/21/audio'},
     {id: 22, card_id: 4, met_at: '2026-10-10T08:00:00Z', summary: '他の要約'},
   ];
   const notes = [{id:31, card_id:4, body:'初回のメモ'}, {id:32, card_id:4, body:'別のメモ'}];
@@ -33,7 +34,33 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const edits = [];
   const scopeReads = [];
   const modules = new Map();
-  const native = { StyleSheet: {create: value => value}, AppState: {addEventListener: () => ({remove() {}})} };
+  const stateListeners = new Set();
+  const native = { StyleSheet: {create: value => value}, AppState: {addEventListener: (_, fn) => {
+    stateListeners.add(fn);
+    return { remove: () => stateListeners.delete(fn) };
+  }} };
+  const players = [], files = [], reads = [];
+  let delayTranscript, delayAudio, invalidCard = false;
+  const audio = {
+    setAudioModeAsync: async () => {},
+    createAudioPlayer(uri) {
+      const player = {
+        uri, released:false, playing:false,
+        addListener(_, listener) { this.emit = listener; return {remove() {}}; },
+        play() { this.playing = true; this.emit({playing:true, isLoaded:true, currentTime:1, duration:6}); },
+        pause() { this.playing = false; this.emit({playing:false, isLoaded:true, currentTime:2, duration:6}); },
+        release() { assert(!this.released); this.released = true; },
+      };
+      players.push(player);
+      return player;
+    },
+  };
+  class CacheFile {
+    constructor(dir, name) { this.uri = dir + name; files.push(this); }
+    create() { this.exists = true; }
+    delete() { this.exists = false; }
+    writableStream() { return new WritableStream({write: bytes => { this.size = bytes.length; }}); }
+  }
   for (const name of ['Text', 'TextInput', 'Pressable', 'ScrollView', 'View', 'StatusBar', 'FlatList', 'Modal', 'Image']) native[name] = name;
   const reply = (status, data) => ({status, ok: status >= 200 && status < 300, json: async () => data});
   async function fetchApi(url, options) {
@@ -51,6 +78,16 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     const header = options.headers.Authorization;
     assert(['Bearer test-a', 'Bearer test-b'].includes(header));
     const who = header.slice(-1);
+    if (pathname.startsWith('/conversations/') && !options.method) {
+      reads.push({url, signal: options.signal});
+      if (pathname === '/conversations/21/audio') {
+        if (delayAudio) await delayAudio;
+        return new Response('test', {headers:{'Content-Type':'audio/wav'}});
+      }
+      if (delayTranscript) await delayTranscript;
+      const id = Number(pathname.split('/').pop());
+      return reply(200, {id, card_id:invalidCard ? 3 : 4, transcript:id === 21 ? '展示会の原文' : null});
+    }
     if (pathname === '/users/me') return rejectMe ? reply(401) : reply(200, {id: who === 'a' ? 1 : 2, email: who + '@example.test'});
     if (pathname === '/cards/2') {
       if (options.method === 'PATCH') {
@@ -112,11 +149,15 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     function resolve(name) {
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
       if (name === 'expo-secure-store') return store;
-      if (name === 'expo-crypto') return {CryptoDigestAlgorithm: {SHA256: 'sha256'},
+      if (name === 'expo-audio') return audio;
+      if (name === 'expo-file-system') return {File:CacheFile, Paths:{cache:'cache/'}};
+      if (name === 'expo/fetch') return {fetch:fetchApi};
+      if (name === 'expo-crypto') return {randomUUID:() => 'uuid', CryptoDigestAlgorithm: {SHA256: 'sha256'},
         digestStringAsync: async (algorithm, value) => createHash(algorithm).update(value).digest('hex')};
       if (name === 'react-native') return native;
       if (name === 'react-native-safe-area-context') return {SafeAreaView: 'SafeAreaView', SafeAreaProvider: 'SafeAreaProvider'};
       if (name.endsWith('/records')) return {
+        savedMediaUri: (key, record, file) => 'file:///' + record.id + '/' + file,
         updateLocalRecord: async (key, id, edit) => {
           assert(key.endsWith('-1'));
           if (id === 'linked') {
@@ -144,13 +185,14 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
           {id: 'local', lastMetOn: '2026-12-10', note: key.endsWith('-1') ? 'Aの記録' : 'Bの記録'},
           {id: 'linked', serverCardId: 2, lastMetOn: '2026-12-10', cardInfo: {name: '確定済み', company: ''}},
           ...(key.endsWith('-1') ? [{id: 'second', personId: 'server-4', lastMetOn: '2026-12-14', note: '再会のメモ',
+            audio: ['one.m4a','two.m4a'].map(file => ({file,durationMillis:6000})),
             cardInfo: {name: '現在の氏名', company: '新会社'}}] : []),
         ], unreadable: 0};
       }};
       if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
-      return load(relative + (/AccountGate|CardDetailScreen|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm/.test(name) ? '.tsx' : '.ts'));
+      return load(relative + (/AccountGate|CardDetailScreen|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|Recordings/.test(name) ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
       URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});
@@ -233,6 +275,29 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const row = ui.root.findByType('FlatList').props.renderItem({item: group});
   await act(async () => { row.props.onPress(); });
   assert(hasText('再会のメモ'));
+  await t.test('registration clips play one at a time, pause, resume and stop on leaving', async () => {
+    await press('メモ');
+    assert(!hasText('再会のメモ'));
+    await press('メモ');
+    await press('文字起こし原文');
+    assert(hasText('文字起こしは未生成です。'));
+    await press('録音');
+    await press('再生');
+    assert.equal(players[0].uri, 'file:///second/one.m4a');
+    await press('一時停止');
+    assert(!players[0].playing);
+    await press('再開');
+    assert(players[0].playing);
+    await press('再生');
+    assert(players[0].released && !players[0].playing);
+    assert.equal(players[1].uri, 'file:///second/two.m4a');
+    await act(async () => { for (const notify of stateListeners) notify('background'); });
+    assert(players[1].released && !players[1].playing);
+    await press('再生');
+    await press('録音');
+    assert(players[2].released && !players[2].playing);
+    assert.equal(reads.length, 0);
+  });
   await t.test('local industry saves to the displayed card, not the person ID', async () => {
     await press('業界を変更');
     await press('教育');
@@ -243,6 +308,57 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   await press('開く');
   assert(hasText('初回のメモ') && hasText('初回の要約'));
   assert(!hasText('再会のメモ'));
+  await t.test('transcript is lazy, checks the card and ignores responses after switching', async () => {
+    assert.equal(reads.length, 0);
+    invalidCard = true;
+    await press('文字起こし原文');
+    assert(!hasText('展示会の原文'));
+    invalidCard = false;
+    await press('原文を取得できませんでした。再読み込み');
+    assert(hasText('展示会の原文'));
+    await press('文字起こし原文');
+    assert(!hasText('展示会の原文'));
+    let done;
+    delayTranscript = new Promise(resolve => { done = resolve; });
+    await press('文字起こし原文');
+    assert(hasText('原文を読み込み中…'));
+    await press('他の要約');
+    assert(reads.at(-1).signal.aborted);
+    await act(async () => { done(); });
+    delayTranscript = null;
+    await press('文字起こし原文');
+    assert(hasText('文字起こしは未生成です。') && !hasText('展示会の原文'));
+    await press('録音');
+    assert(hasText('録音はありません。'));
+    await press('展示会');
+  });
+  await t.test('remote audio loads on play, cancels pending work, clears cache and retries', async () => {
+    let done;
+    delayAudio = new Promise(resolve => { done = resolve; });
+    await press('録音');
+    assert.equal(files.length, 0);
+    await press('再生');
+    assert.equal(reads.at(-1).url, env.EXPO_PUBLIC_API_URL + '/conversations/21/audio');
+    await press('他の要約');
+    assert(reads.at(-1).signal.aborted);
+    await act(async () => { done(); });
+    delayAudio = null;
+    assert.equal(files.length, 0);
+    await press('展示会');
+    await press('録音');
+    await press('再生');
+    assert.equal(players.at(-1).uri,'cache/playback-uuid.wav');
+    assert(files.at(-1).exists);
+    await act(async () => players.at(-1).emit({error:'decode failed'}));
+    assert(!files.at(-1).exists && players.at(-1).released);
+    await press('再生');
+    await act(async () => players.at(-1).emit({didJustFinish:true}));
+    assert(!files.at(-1).exists && players.at(-1).released);
+    await press('再生');
+    await press('他の要約');
+    assert(!files.at(-1).exists && players.at(-1).released && !players.at(-1).playing);
+    await press('展示会');
+  });
   await t.test('industry changes only the selected server card, supports cancel, retry and clearing', async () => {
     assert(hasText('製造'));
     await press('業界を変更');
@@ -389,6 +505,9 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     await type('会話の要約','端末の再会');
     await press('保存');
     assert(hasText('端末の再会') && !hasText('端末の追記'));
+    await press('メモ');
+    await press('録音');
+    assert(hasText('メモはありません。') && hasText('録音はありません。'));
     await press('登録時の記録');
     assert(hasText('端末の追記') && !hasText('端末の再会'));
     assert.equal(cards().find(c=>c.id==='server-4').history.length,2);
@@ -405,6 +524,11 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       await act(async () => { row.props.onPress(); });
     }
     await openRow(cards().find(c => c.id === 'linked'));
+    assert(hasText('まだ会話がありません。'));
+    await press('文字起こし原文');
+    await press('メモ');
+    await press('録音');
+    assert(hasText('文字起こしは未生成です。') && hasText('メモはありません。') && hasText('録音はありません。'));
     await press('編集');
     await press('名刺情報');
     await type('氏名', 'OCR訂正後');
