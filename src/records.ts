@@ -1,5 +1,5 @@
 import { Directory, File, Paths } from 'expo-file-system';
-import { isConversation, newestFirst, type Conversation, type NewConversation } from './conversations';
+import { isConversation, newestFirst, validTag, type Conversation, type NewConversation } from './conversations';
 import { emptyCardInfo, isCardInfo, normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 
 export type AudioClip = { uri: string; durationMillis: number };
@@ -21,9 +21,13 @@ export type SavedRecord = {
   photoUploaded?: boolean;
 };
 
-function root(accountKey: string) {
+function accountDirectory(accountKey: string) {
   if (!/^[a-zA-Z0-9-]+$/.test(accountKey)) throw new Error('アカウントIDが不正です。');
-  return new Directory(Paths.document, 'karabinder-accounts', accountKey, 'records');
+  return new Directory(Paths.document, 'karabinder-accounts', accountKey);
+}
+
+function root(accountKey: string) {
+  return new Directory(accountDirectory(accountKey), 'records');
 }
 
 export function recordFileUri(accountKey: string, id: string, name: string) {
@@ -132,14 +136,46 @@ export async function updateLocalRecord(
     record[edit.kind] = edit.text;
   }
   if (!hasContent(record)) throw new Error('記録の内容をすべて消すことはできません。');
+  await saveRevision(directory, previous, record);
+  return record;
+}
+
+async function saveRevision(directory: Directory, previous: File[], data: unknown) {
   const revision = previous.length ? revisionOf(previous[0]) + 1 : 1;
   const pending = new File(directory, '.pending-edit');
-  await pending.write(JSON.stringify(record));
+  await pending.write(JSON.stringify(data));
   await pending.move(new File(directory, 'edit-' + revision + '.json'));
   for (const file of previous) {
     try { file.delete(); } catch { /* 古い版が残っても最新の版を優先する。 */ }
   }
-  return record;
+}
+
+// サーバーの会話IDと端末の会話IDは別の体系。登録時の記録（0）はOCR名刺でも端末に属する。
+function tagDirectory(accountKey: string, cardKey: string, meetingId: number) {
+  if (!/^(server-[1-9]\d*|local-[a-zA-Z0-9-]+)$/.test(cardKey) ||
+      !Number.isSafeInteger(meetingId) || meetingId < 0) throw new Error('会話を確認してください。');
+  return new Directory(accountDirectory(accountKey), 'conversation-tags', cardKey, String(meetingId));
+}
+
+function checkTags(value: unknown): asserts value is string[] {
+  if (!Array.isArray(value) || !value.every(name => typeof name === 'string' && validTag(name)) ||
+      new Set(value).size !== value.length) throw new Error('課題タグの形式を確認してください。');
+}
+
+export async function loadConversationTags(accountKey: string, cardKey: string, meetingId: number): Promise<string[]> {
+  const directory = tagDirectory(accountKey, cardKey, meetingId);
+  const latest = directory.exists && edits(directory)[0];
+  if (!latest) return [];
+  const tags: unknown = JSON.parse(await latest.text());
+  checkTags(tags);
+  return tags;
+}
+
+export async function saveConversationTags(accountKey: string, cardKey: string, meetingId: number, tags: string[]) {
+  checkTags(tags);
+  const directory = tagDirectory(accountKey, cardKey, meetingId);
+  if (!directory.exists) directory.create({ intermediates: true });
+  await saveRevision(directory, edits(directory), tags);
 }
 
 export async function loadRecords(accountKey: string) {

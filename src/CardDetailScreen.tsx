@@ -5,6 +5,7 @@ import type { ContactCard } from './sampleCards';
 import { addServerConversation, loadCardHistory, saveServerEdit, Unauthorized, updateCardIndustry, type CardHistory, type Session } from './session';
 import { ConversationForm } from './ConversationForm';
 import { ConversationDetails } from './ConversationDetails';
+import { ConversationTags } from './ConversationTags';
 import { conversationDate, newestFirst, type Conversation, type NewConversation } from './conversations';
 import { normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 import { DetailEditor } from './DetailEditor';
@@ -183,6 +184,13 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
   const conversations = <ConversationHistory items={items} selected={meeting} saving={saving}
     add={() => { setNotice(''); setMode('add'); }}
     select={id => { setMeetingId(id); setNotice(''); scroll.current?.scrollTo({ y: 0 }); }}>
+    {meeting && <ConversationTags key={'tags:' + card.id + ':' + meeting.id}
+      session={session} expired={expired} card={card} meeting={meeting}
+      saving={saving} setSaving={setSaving} cardTags={history.detail?.tags ?? []}
+      onAttached={name => {
+        const detail = history.detail;
+        if (detail) history.setDetail({ ...detail, tags: [...new Set([...detail.tags, name])] });
+      }} />}
     {details}
   </ConversationHistory>;
   async function add(value: NewConversation, retry: boolean) {

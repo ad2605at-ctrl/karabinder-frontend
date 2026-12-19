@@ -1,7 +1,7 @@
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import type { ContactCard } from './sampleCards';
-import { isConversation, newestFirst, type Conversation, type NewConversation } from './conversations';
+import { isConversation, newestFirst, validTag, type Conversation, type NewConversation } from './conversations';
 import { contactFields, isPendingName, normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 
 export type Session = {
@@ -102,6 +102,7 @@ export async function forgetSession() {
 export type CardHistory = {
   info: CardInfo;
   industry: string;
+  tags: string[];
   conversations: Conversation[];
   notes: { id: number; body: string }[];
 };
@@ -122,7 +123,20 @@ export async function loadCardHistory(session: Session, id: number, signal?: Abo
     throw new Error('名刺の履歴を読み取れませんでした。');
   }
   return { info: serverInfo(detail), industry: normalizeIndustry(detail.industry),
+    tags: Array.isArray(detail.tags) ? detail.tags.flatMap((tag: { name?: unknown }) =>
+      typeof tag?.name === 'string' && validTag(tag.name) ? [tag.name] : []) : [],
     conversations: detail.conversations.sort(newestFirst), notes: detail.notes };
+}
+
+export async function attachCardTag(session: Session, cardId: number, name: string) {
+  if (!validTag(name)) throw new Error('タグ名を確認してください。');
+  const result = await request('/cards/' + cardId + '/tags', {
+    method: 'POST', headers: { ...bearer(session.token), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+  if (result.name !== name || !Number.isSafeInteger(result.id) || result.id <= 0) {
+    throw new Error('名刺への追加を確認できませんでした。');
+  }
 }
 
 export async function loadTranscript(session: Session, cardId: number, id: number, signal: AbortSignal) {
