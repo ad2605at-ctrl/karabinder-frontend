@@ -171,6 +171,25 @@ export async function loadConversationTags(accountKey: string, cardKey: string, 
   return tags;
 }
 
+// 絞込では保存済みのタグだけを読む。下書きや撮影画像、音声は読み込まない。
+export async function loadTagIndex(accountKey: string) {
+  const root = new Directory(accountDirectory(accountKey), 'conversation-tags');
+  const index = new Map<string, Map<number, string[]>>();
+  if (!root.exists) return index;
+  for (const card of root.list()) {
+    if (!(card instanceof Directory)) continue;
+    const meetings = new Map<number, string[]>();
+    for (const entry of card.list()) {
+      if (!(entry instanceof Directory) || !/^\d+$/.test(entry.name)) continue;
+      const id = Number(entry.name);
+      const tags = await loadConversationTags(accountKey, card.name, id);
+      if (tags.length) meetings.set(id, tags);
+    }
+    if (meetings.size) index.set(card.name, meetings);
+  }
+  return index;
+}
+
 export async function saveConversationTags(accountKey: string, cardKey: string, meetingId: number, tags: string[]) {
   checkTags(tags);
   const directory = tagDirectory(accountKey, cardKey, meetingId);

@@ -5,9 +5,10 @@ import { loadConversationTags, saveConversationTags } from './records';
 import type { ContactCard } from './sampleCards';
 import { attachCardTag, Unauthorized, type Session } from './session';
 
-export function ConversationTags({ session, expired, card, meeting, cardTags, onAttached, saving, setSaving }: {
+export function ConversationTags({ session, expired, card, meeting, cardTags, onAttached, onSaved, saving, setSaving }: {
   session: Session; expired: () => void; card: ContactCard; meeting: Conversation;
   cardTags: string[]; onAttached: (name: string) => void;
+  onSaved: (key: string, id: number, names: string[]) => void;
   saving: boolean; setSaving: (value: boolean) => void;
 }) {
   const cardKey = card.serverCardId && meeting.id > 0
@@ -61,6 +62,7 @@ export function ConversationTags({ session, expired, card, meeting, cardTags, on
         setNotice('名刺にも追加しました。');
       } else if (draft) {
         await saveConversationTags(session.accountKey, cardKey, meeting.id, draft);
+        onSaved(cardKey, meeting.id, draft);
         setSaved(draft);
         edit();
         setNotice('この会話の課題タグを端末に保存しました。');

@@ -22,6 +22,7 @@ export type ContactCard = {
   jobTitle?: string;
   department?: string | null;
   industry?: string;
+  tags?: string[];
   serverCardId?: number;
   localRecordId?: string;
   conversations?: Conversation[];

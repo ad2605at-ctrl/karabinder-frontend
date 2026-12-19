@@ -148,23 +148,29 @@ function ConversationHistory({ items, selected, select, add, saving, children }:
 }
 
 export function CardDetailScreen({ card: personCard, onBack, session, expired, saveLocalIndustry,
-  saveLocalEdit, reflectServerInfo, addLocalConversation, reflectMeeting }: AccountProps & {
+  saveLocalEdit, reflectServerInfo, addLocalConversation, reflectHistory, reflectTags,
+  initialCardId, initialMeetingId }: AccountProps & {
+  initialCardId?: ContactCard['id']; initialMeetingId?: number;
   addLocalConversation: (id: string, value: NewConversation) => Promise<number>;
-  reflectMeeting: (id: number, lastConversationAt: string) => void;
+  reflectHistory: (id: number, detail: CardHistory) => void;
+  reflectTags: (key: string, id: number, names: string[]) => void;
   card: ContactCard; onBack: () => void;
   saveLocalIndustry: (id: string, industry: string) => Promise<void>;
   saveLocalEdit: (id: string, edit: Edit) => Promise<void>;
   reflectServerInfo: (id: number, info: CardInfo) => void;
 }) {
-  const [selectedId, setSelectedId] = useState<ContactCard['id']>();
+  const [selectedId, setSelectedId] = useState(initialCardId);
   const selected = personCard.history?.find(item => item.id === selectedId) ?? personCard.history?.[0] ?? personCard;
   const history = useServerHistory(session, selected.serverCardId, expired);
+  useEffect(() => {
+    if (selected.serverCardId && history.detail) reflectHistory(selected.serverCardId, history.detail);
+  }, [selected.serverCardId, history.detail, reflectHistory]);
   const info = history.detail?.info;
   const card = info ? { ...selected, ...info, jobTitle: info.job_title } : selected;
   const [saving, setSaving] = useState(false);
   const [mode, setMode] = useState<'detail' | 'edit' | 'add'>('detail');
   const [notice, setNotice] = useState('');
-  const [meetingId, setMeetingId] = useState<number>();
+  const [meetingId, setMeetingId] = useState(initialMeetingId);
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const [photoOpen, setPhotoOpen] = useState(false);
   const [contactsOpen, setContactsOpen] = useState(false);
@@ -185,7 +191,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
     add={() => { setNotice(''); setMode('add'); }}
     select={id => { setMeetingId(id); setNotice(''); scroll.current?.scrollTo({ y: 0 }); }}>
     {meeting && <ConversationTags key={'tags:' + card.id + ':' + meeting.id}
-      session={session} expired={expired} card={card} meeting={meeting}
+      session={session} expired={expired} card={card} meeting={meeting} onSaved={reflectTags}
       saving={saving} setSaving={setSaving} cardTags={history.detail?.tags ?? []}
       onAttached={name => {
         const detail = history.detail;
@@ -197,7 +203,6 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
     if (card.serverCardId && history.detail) {
       const result = await addServerConversation(session, card.serverCardId, history.detail, value, retry);
       history.setDetail({ ...history.detail, conversations: result.conversations });
-      reflectMeeting(card.serverCardId, result.conversations[0].met_at);
       setMeetingId(result.selectedId);
     } else if (!card.serverCardId && card.localRecordId) {
       setMeetingId(await addLocalConversation(card.localRecordId, value));
