@@ -1,7 +1,7 @@
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import type { ContactCard } from './sampleCards';
-import { isConversation, newestFirst, validTag, type Conversation, type NewConversation } from './conversations';
+import { isConversation, localDay, newestFirst, validTag, type Conversation, type NewConversation } from './conversations';
 import { contactFields, isPendingName, normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 
 export type Session = {
@@ -115,6 +115,19 @@ function serverInfo(card: Record<string, string | null>): CardInfo {
   };
 }
 
+function cardTags(tags: unknown): string[] {
+  return Array.isArray(tags) ? tags.flatMap(tag =>
+    typeof tag?.name === 'string' && validTag(tag.name) ? [tag.name] : []) : [];
+}
+
+export async function loadMeetingDates(session: Session, cardId: number, signal: AbortSignal) {
+  const items: unknown = await request('/cards/' + cardId + '/conversations', { headers: bearer(session.token), signal });
+  if (!Array.isArray(items) || !items.every(item => isConversation(item) && item.card_id === cardId)) {
+    throw new Error('会話履歴を確認できませんでした。');
+  }
+  return items.map(({ id, met_at }: Conversation) => ({ id, met_at }));
+}
+
 export async function loadCardHistory(session: Session, id: number, signal?: AbortSignal): Promise<CardHistory> {
   const detail = await request('/cards/' + id, { headers: bearer(session.token), signal });
   if (detail.id !== id || !Array.isArray(detail.conversations) ||
@@ -123,8 +136,7 @@ export async function loadCardHistory(session: Session, id: number, signal?: Abo
     throw new Error('名刺の履歴を読み取れませんでした。');
   }
   return { info: serverInfo(detail), industry: normalizeIndustry(detail.industry),
-    tags: Array.isArray(detail.tags) ? detail.tags.flatMap((tag: { name?: unknown }) =>
-      typeof tag?.name === 'string' && validTag(tag.name) ? [tag.name] : []) : [],
+    tags: cardTags(detail.tags),
     conversations: detail.conversations.sort(newestFirst), notes: detail.notes };
 }
 
@@ -252,10 +264,11 @@ export async function loadAccountCards(session: Session): Promise<ContactCard[]>
       cards.push({
         id: 'server-' + card.id, serverCardId: card.id, name: card.name, company: card.company,
         department: card.department, jobTitle: card.job_title,
+        industry: normalizeIndustry(card.industry), tags: cardTags(card.tags),
         email: card.email, phone: card.phone,
         capturedAt: card.captured_at ?? card.created_at,
         lastConversationAt: card.last_met_at ?? undefined,
-        lastMetOn: (card.captured_at ?? card.created_at).slice(0, 10),
+        lastMetOn: localDay(new Date(card.captured_at ?? card.created_at)),
         dateLabel: card.captured_at ? '撮影日' : '登録日',
         thumbnail: card.image_url ? {
           uri: apiUrl() + '/cards/' + card.id + '/image', headers: bearer(session.token),

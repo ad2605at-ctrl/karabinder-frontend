@@ -56,6 +56,7 @@ function setup(t) {
       loadRecords: () => output.loadRecords(accountKey),
       saveTags: (...args) => output.saveConversationTags(accountKey, ...args),
       loadTags: (...args) => output.loadConversationTags(accountKey, ...args),
+      loadTagIndex: () => output.loadTagIndex(accountKey),
       updateLocalIndustry: (...args) => output.updateLocalIndustry(accountKey, ...args),
       updateLocalRecord: (...args) => output.updateLocalRecord(accountKey, ...args),
       saveDraft: (...args) => output.saveDraft(accountKey, ...args),
@@ -92,6 +93,8 @@ test('conversation tag candidates use only the active meeting and normalize dupl
 test('tag revisions isolate accounts, cards and meetings and preserve previous data after failure', async t => {
   const {store,load,fail} = setup(t);
   await store.saveTags('server-5',9,['二重入力']);
+  assert.deepEqual([...(await load().loadTagIndex()).get('server-5').get(9)],['二重入力']);
+  assert.equal((await load('test-2').loadTagIndex()).size,0);
   for (const [key,id] of [['server-5',10],['server-6',9],['local-5',9]]) {
     assert.equal((await store.loadTags(key,id)).length,0);
   }
@@ -105,6 +108,7 @@ test('tag revisions isolate accounts, cards and meetings and preserve previous d
   await assert.rejects(store.saveTags('server-5',9,['同じ','同じ']));
   await assert.rejects(store.saveTags('../other',9,['別']));
   await store.saveTags('server-5',9,[]);
+  assert.equal((await store.loadTagIndex()).size,0);
   assert.equal((await load().loadTags('server-5',9)).length,0);
   assert.equal((await load().loadRecords()).records.length,0);
 });

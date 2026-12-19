@@ -164,10 +164,11 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     assert.equal(searchParams.get('limit'), '100');
     if (rejectCards) return reply(401);
     return reply(200, [
-      {id: 1, name: who + '-server', company: null, created_at: '2026-12-10T09:00:00Z'},
+      {id: 1, name: who + '-server', company: null, created_at: '2026-12-10T09:00:00Z',
+        industry:'建設',tags:[{name:'名刺の候補'}]},
       {...linked, name: who === 'a' ? linked.name : '確定済み'},
       {id: 3, name: '読み取り下書き-12345678-1234-1234-1234-123456789abc', created_at: '2026-12-10T09:00:00Z'},
-      ...(who === 'a' ? [server] : []),
+      ...(who === 'a' ? [{...server,industry,tags:structuredClone(cardTags),last_met_at:conversations[0].met_at}] : []),
     ]);
   }
 
@@ -192,6 +193,16 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name === 'react-native') return native;
       if (name === 'react-native-safe-area-context') return {SafeAreaView: 'SafeAreaView', SafeAreaProvider: 'SafeAreaProvider'};
       if (name.endsWith('/records')) return {
+        loadTagIndex: async account => {
+          const tags = new Map();
+          for (const [key,names] of conversationTags) {
+            const [owner,card,id] = key.split('/');
+            if (owner !== account) continue;
+            if (!tags.has(card)) tags.set(card,new Map());
+            tags.get(card).set(Number(id),names);
+          }
+          return tags;
+        },
         loadConversationTags: async (account,card,id) => conversationTags.get([account,card,id].join('/')) ?? [],
         saveConversationTags: async (account,card,id,names) => {
           if (failTagSave) throw Error();
@@ -232,7 +243,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
-      return load(relative + (/AccountGate|CardDetailScreen|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|ConversationTags|Recordings|ExportScreen/.test(name) ? '.tsx' : '.ts'));
+      return load(relative + (/AccountGate|CardDetailScreen|CardFilterScreen|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|ConversationTags|Recordings|ExportScreen/.test(name) ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
       URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});
@@ -277,6 +288,73 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   assert.equal(cards().filter(card => card.name === '確定済み').length, 1);
   assert(!cards().some(card => card.name.startsWith('読み取り下書き-')));
   assert(cards().some(card => card.note === 'Aの記録'));
+  await t.test('filters combine industry, common tags, history and the existing keyword on one card', async () => {
+    const all = cards().length;
+    await press('絞込');
+    await press('名刺の候補');
+    await press('適用する');
+    assert.equal(cards().length,2);
+    assert(cards().every(card => !card.isSample && !card.isDraft));
+    await press('絞込');
+    await press('製造');
+    await type('開始日','2026/02/30');
+    await press('適用する');
+    assert(hasText('日付は2026/12/01または20261201の形式で入力してください。'));
+    await type('開始日','20261011');
+    await type('終了日','20261010');
+    await press('適用する');
+    assert(hasText('終了日は開始日以降にしてください。'));
+    await type('開始日','２０２６１０１０');
+    offline = true;
+    await press('適用する');
+    assert(hasText('会話履歴を確認できませんでした。接続を確認して再度適用してください。'));
+    assert.equal(cards().length,2);
+    offline = false;
+    await press('適用する');
+    assert.equal(cards().length,1);
+    assert.equal(cards()[0].lastMetOn,'2026-10-10');
+    assert.equal(cards()[0].company,'以前の会社');
+    await type('氏名・会社名で検索','新会社');
+    assert.equal(cards().length,0);
+    assert.equal(ui.root.findByType('FlatList').props.ListEmptyComponent.props.children,'条件に一致する名刺がありません');
+    await type('氏名・会社名で検索','以前の会社');
+    const row = ui.root.findByType('FlatList').props.renderItem({item:cards()[0],index:0});
+    await act(async () => row.props.onPress());
+    assert(hasText('過去の氏名') && hasText('他の要約') && !hasText('初回の要約'));
+    await press('戻る');
+    await press('絞込');
+    await press('条件をクリア');
+    await press('キャンセル');
+    assert(hasText('絞込解除'));
+    await press('絞込解除');
+    assert.equal(input('氏名・会社名で検索').value,'以前の会社');
+    await type('氏名・会社名で検索','');
+    assert.equal(cards().length,all);
+  });
+  await t.test('a conversation tag must occur on the selected day and not on another meeting', async () => {
+    const account=scopeReads.at(-1);
+    conversationTags.set(account+'/server-4/22',['IT']);
+    conversationTags.set(account+'/local-local/0',['IT']);
+    await press('絞込');
+    await type('課題タグで絞り込む',' ＩＴ ');
+    await press('適用する');
+    assert.equal(cards().length,2);
+    await press('絞込');
+    await type('開始日','20261101');
+    await type('終了日','20261101');
+    await press('適用する');
+    assert.equal(cards().length,0);
+    await press('絞込');
+    await type('終了日','');
+    await press('適用する');
+    assert.equal(cards().length,1);
+    assert.equal(cards()[0].id,'local');
+    await press('絞込');
+    await press('条件をクリア');
+    await press('適用する');
+    assert(!hasText('絞込解除'));
+    conversationTags.clear();
+  });
   assert(![...secure.values()].join('').includes(password));
   await t.test('saving a linked draft reveals it above same-day cards and opens the correct draft', async () => {
     const search = () => ui.root.findByProps({accessibilityLabel: '氏名・会社名で検索'}).props;

@@ -4,6 +4,8 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
 import { ExportScreen } from './src/ExportScreen';
+import { CardFilterScreen, type AppliedFilter } from './src/CardFilterScreen';
+import { emptyFilter, filterLabel, filterPeople } from './src/cardFilters';
 import { sampleCards, type ContactCard } from './src/sampleCards';
 import { loadRecords, savedMediaUri, updateLocalIndustry, updateLocalRecord, type SavedRecord } from './src/records';
 import { normalizeIndustry, type CardInfo, type Edit } from './src/cardInfo';
@@ -11,7 +13,7 @@ import { searchCards } from './src/cardSearch';
 import { collectPeople } from './src/people';
 import { localDay, type NewConversation } from './src/conversations';
 import { AccountGate } from './src/AccountGate';
-import { loadAccountCards, Unauthorized, type Session } from './src/session';
+import { loadAccountCards, Unauthorized, type CardHistory, type Session } from './src/session';
 
 function savedCard(accountKey: string, record: SavedRecord): ContactCard {
   return {
@@ -79,7 +81,9 @@ function AccountList({ session, signOut, expired }: {
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [activeDraft, setActiveDraft] = useState<SavedRecord | undefined>();
-  const [selectedId, setSelectedId] = useState<ContactCard['id'] | null>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [applied, setApplied] = useState<AppliedFilter>();
+  const [selected, setSelected] = useState<{ id: ContactCard['id']; cardId?: ContactCard['id']; meetingId?: number }>();
   const [records, setRecords] = useState<SavedRecord[]>([]);
   const [serverCards, setServerCards] = useState<ContactCard[]>([]);
   const [loading, setLoading] = useState(true);
@@ -116,7 +120,7 @@ function AccountList({ session, signOut, expired }: {
     // OCR確定後はサーバーの訂正を優先し、端末の写真・録音・メモと人物IDを維持する。
     return remote ? { ...local, name: remote.name, company: remote.company, department: remote.department,
       jobTitle: remote.jobTitle, email: remote.email, phone: remote.phone,
-      lastConversationAt: remote.lastConversationAt } : local;
+      industry: remote.industry, tags: remote.tags, lastConversationAt: remote.lastConversationAt } : local;
   });
   const people = collectPeople([...localCards, ...remoteOnly]);
   const personCards = people.map(person => {
@@ -133,22 +137,51 @@ function AccountList({ session, signOut, expired }: {
   const completed = [...personCards, ...sampleCards]
     .sort((a, b) => b.lastMetOn.localeCompare(a.lastMetOn));
   const cards = [...localCards.filter(card => card.isDraft), ...completed];
-  const selectedCard = completed.find(card => card.id === selectedId);
+  const individual = completed.flatMap(person => person.history ?? []);
+  const results = applied && filterPeople(completed, query, applied.filter, applied.index, applied.history);
+  const visible = results ? results.map(({ person, matches }) => {
+    const { card, day } = matches[0];
+    return { ...card, id: person.id, history: person.history, lastMetOn: day, dateLabel: '一致した日' };
+  }) : searchCards(cards, query);
+  const selectedCard = completed.find(card => card.id === selected?.id);
+  function applyFilter(value?: AppliedFilter) {
+    setApplied(value);
+    setFilterOpen(false);
+    setNotice('');
+    list.current?.scrollToOffset({ offset: 0, animated: false });
+  }
+  const reflectTags = useCallback((key: string, id: number, names: string[]) => {
+    setApplied(previous => {
+      if (!previous) return previous;
+      const index = new Map(previous.index);
+      index.set(key, new Map(index.get(key)).set(id, names));
+      return { ...previous, index };
+    });
+  }, []);
   async function addLocalConversation(id: string, value: NewConversation) {
     const updated = await updateLocalRecord(session.accountKey, id, { kind: 'conversation', value });
     setRecords(current => current.map(record => record.id === id ? updated : record));
     return updated.conversations!.reduce((max, item) => Math.max(max, item.id), 0);
   }
-  function reflectMeeting(id: number, lastConversationAt: string) {
-    // 新規OCR名刺は次の一覧取得まで手元の記録にしかない。
+  const reflectHistory = useCallback((id: number, detail: CardHistory) => {
+    const { industry, tags, conversations } = detail;
+    const fields = { industry, tags, lastConversationAt: conversations[0]?.met_at };
+    setApplied(previous => {
+      if (!previous) return previous;
+      const history = new Map(previous.history);
+      history.set(id, conversations.map(({ id, met_at }) => ({ id, met_at })));
+      return { ...previous, history };
+    });
     setServerCards(current => {
       if (current.some(card => card.serverCardId === id)) {
-        return current.map(card => card.serverCardId === id ? { ...card, lastConversationAt } : card);
+        return current.map(card => card.serverCardId === id ? { ...card, ...fields } : card);
       }
-      const card = localCards.find(item => item.serverCardId === id);
-      return card ? [...current, { ...card, lastConversationAt }] : current;
+      // OCR確定直後はサーバー一覧の再取得前でも端末側の名刺へ変更を反映する。
+      const { name, company, department, job_title, email, phone } = detail.info;
+      return [...current, { id: 'server-' + id, serverCardId: id, name, company, department,
+        jobTitle: job_title, email, phone, lastMetOn: '', ...fields }];
     });
-  }
+  }, []);
   async function saveLocalIndustry(id: string, industry: string) {
     const updated = await updateLocalIndustry(session.accountKey, id, industry);
     setRecords(current => current.map(record => record.id === id ? updated : record));
@@ -174,6 +207,7 @@ function AccountList({ session, signOut, expired }: {
       setRecords(current => [record, ...current.filter(item => item.id !== record.id)]);
       if (record.status === 'draft') {
         setQuery('');
+        setApplied(undefined);
         list.current?.scrollToOffset({ offset: 0, animated: false });
       }
       setNotice(record.status === 'draft' ? '下書きを保存しました' : '保存しました');
@@ -192,18 +226,32 @@ function AccountList({ session, signOut, expired }: {
             <Pressable accessibilityRole="button" onPress={signOut} style={styles.retry}><Text>サインアウト</Text></Pressable>
           </View>
           <Text accessibilityRole="header" style={styles.title}>名刺一覧</Text>
-          <TextInput
-            accessibilityLabel="氏名・会社名で検索"
-            placeholder="氏名・会社名で検索"
-            placeholderTextColor="#4f655a"
-            value={query}
-            onChangeText={setQuery}
-            autoCapitalize="none"
-            autoCorrect={false}
-            returnKeyType="search"
-            clearButtonMode="while-editing"
-            style={styles.search}
-          />
+          <View style={styles.searchRow}>
+            <TextInput
+              accessibilityLabel="氏名・会社名で検索"
+              placeholder="氏名・会社名で検索"
+              placeholderTextColor="#4f655a"
+              value={query}
+              onChangeText={setQuery}
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="search"
+              clearButtonMode="while-editing"
+              style={styles.search}
+            />
+            <Pressable accessibilityRole="button" accessibilityState={{ selected: !!applied }}
+              disabled={loading} onPress={() => setFilterOpen(true)} style={styles.filterButton}>
+              <Text style={styles.exportLabel}>絞込</Text>
+            </Pressable>
+          </View>
+          {applied && <View style={styles.searchRow}>
+            <Text style={styles.criteria} numberOfLines={2} accessibilityLiveRegion="polite">
+              {visible.length}人　{filterLabel(applied.filter)}
+            </Text>
+            <Pressable accessibilityRole="button" style={styles.retry} onPress={() => applyFilter()}>
+              <Text style={styles.exportLabel}>絞込解除</Text>
+            </Pressable>
+          </View>}
           {loading && <Text>読み込み中…</Text>}
           {notice !== '' && <Text accessibilityLiveRegion="polite">{notice}</Text>}
           {loadError !== '' && (
@@ -216,20 +264,22 @@ function AccountList({ session, signOut, expired }: {
           )}
           <FlatList
             ref={list}
-            data={searchCards(cards, query)}
+            data={visible}
             keyboardShouldPersistTaps="handled"
             keyExtractor={(card) => String(card.id)}
-            renderItem={({ item }) => <CardRow card={item} onPress={() => {
+            renderItem={({ item, index }) => <CardRow card={item} onPress={() => {
               if (item.isDraft) {
                 setActiveDraft(records.find(record => record.id === item.id));
                 setRegistrationOpen(true);
               } else {
-                setSelectedId(item.id);
+                const match = results?.[index]?.matches[0];
+                setSelected({ id: item.id, cardId: match?.card.id, meetingId: match?.meetingId });
               }
             }} />}
             ListEmptyComponent={loading ? undefined : (
               <Text accessibilityLiveRegion="polite" style={styles.empty}>
-                {cards.length ? '一致する名刺がありません' : '登録された名刺はまだありません'}
+                {applied ? '条件に一致する名刺がありません' :
+                  cards.length ? '一致する名刺がありません' : '登録された名刺はまだありません'}
               </Text>
             )}
           />
@@ -249,16 +299,19 @@ function AccountList({ session, signOut, expired }: {
           </View>
         </View>
       </SafeAreaView>
-      {exportOpen && <ExportScreen cards={completed.flatMap(person => person.history ?? [])}
+      {filterOpen && <CardFilterScreen cards={individual} session={session} expired={expired}
+        initial={applied?.filter ?? emptyFilter} apply={applyFilter} cancel={() => setFilterOpen(false)} />}
+      {exportOpen && <ExportScreen cards={results ? results.flatMap(row => row.matches.map(match => match.card)) : individual}
         session={session} expired={expired} initialQuery={query}
         close={message => { setExportOpen(false); setNotice(message); }} />}
       {registrationOpen && <RegistrationScreen draft={activeDraft} people={people} session={session}
         expired={expired} onDone={closeRegistration} />}
       {selectedCard && (
           <CardDetailScreen key={selectedCard.id} card={selectedCard} session={session}
-            addLocalConversation={addLocalConversation} reflectMeeting={reflectMeeting}
+            initialCardId={selected?.cardId} initialMeetingId={selected?.meetingId}
+            addLocalConversation={addLocalConversation} reflectHistory={reflectHistory} reflectTags={reflectTags}
             saveLocalEdit={saveLocalEdit} reflectServerInfo={reflectServerInfo}
-            expired={expired} saveLocalIndustry={saveLocalIndustry} onBack={() => setSelectedId(null)} />
+            expired={expired} saveLocalIndustry={saveLocalIndustry} onBack={() => setSelected(undefined)} />
       )}
     </>
   );
@@ -288,7 +341,12 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#172f28',
   },
+  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  filterButton: { minHeight: 48, paddingHorizontal: 14, justifyContent: 'center', borderRadius: 8,
+    borderWidth: 1, borderColor: '#205c4a' },
+  criteria: { flex: 1, color: '#205c4a', fontSize: 15, fontWeight: '600' },
   search: {
+    flex: 1,
     minHeight: 48, marginVertical: 12, paddingHorizontal: 14,
     borderWidth: 1, borderColor: '#85988a', borderRadius: 8,
     backgroundColor: '#ffffff', color: '#172f28', fontSize: 16,
