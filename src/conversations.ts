@@ -25,7 +25,7 @@ export function validTag(name: string) {
 
 export function tagSuggestions(meeting: Conversation, originalNote?: string) {
   const text = [meeting.summary, meeting.id === 0 ? originalNote : ''].join('\n').normalize('NFKC');
-  const hashtags = Array.from(text.matchAll(/(?:^|\s)#([^\s#、。！？,!?]+)/gu), match => match[1]);
+  const hashtags = Array.from(text.matchAll(/#([^\s#、。！？,!?]+)/gu), match => match[1]);
   return [...new Set([...(meeting.pain_points ?? []), ...hashtags].map(normalizeTag).filter(Boolean))];
 }
 

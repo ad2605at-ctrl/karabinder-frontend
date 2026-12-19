@@ -72,6 +72,14 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+test('adjacent hashtags after Japanese text produce separate candidates without spaces', () => {
+  const {tagSuggestions} = require('../src/conversations.ts');
+  const expected = ['二重入力', '在庫管理'];
+  assert.deepEqual(tagSuggestions({id:1,summary:'相談内容#二重入力#在庫管理'}),expected);
+  assert.deepEqual(tagSuggestions({id:0},'相談内容＃二重入力＃在庫管理。#二重入力'),expected);
+  assert.deepEqual(tagSuggestions({id:1,summary:'相談内容 #二重入力\n#在庫管理'}),expected);
+});
+
 test('conversation tag candidates use only the active meeting and normalize duplicates', () => {
   const {tagSuggestions,validTag} = require('../src/conversations.ts');
   const item = {id:2, pain_points:[' 二重入力 ', 'ＶＩＰ'],summary:'相談 #二重入力 ＃在庫管理。 #VIP'};
