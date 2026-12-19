@@ -1,22 +1,32 @@
-import type { CardInfo } from './cardInfo';
 import type { ContactCard } from './sampleCards';
 
 export type Person = { id: string; cards: ContactCard[] };
 export type Candidate = { person: Person; matched: ContactCard };
+export type PersonLink = { personId: string; previousId: string };
 
-// 名刺のIDは変えず、利用者が明示的に選んだ人物IDだけでまとめる。
-export function collectPeople(cards: ContactCard[]): Person[] {
+export function serverPersonKey(card: ContactCard) {
+  return card.serverPersonId ? 'person-' + card.serverPersonId : undefined;
+}
+
+// 旧版で最初の名刺IDが人物IDになっている場合も、既存のまとまりを維持する。
+export function collectPeople(cards: ContactCard[], links: ReadonlyMap<string, PersonLink> = new Map()): Person[] {
   const groups = new Map<string, Person>();
+  const localGroups = new Set([...links.values()].flatMap(link => [link.personId, link.previousId]));
+  for (const card of cards) {
+    if (!card.isDraft && !card.isSample && card.personId && !links.has(String(card.id))) localGroups.add(card.personId);
+  }
   for (const card of cards) {
     if (card.isDraft || card.isSample) continue;
-    const id = card.personId ?? String(card.id);
+    const key = String(card.id);
+    const id = links.get(key)?.personId ?? card.personId ?? (localGroups.has(key) ? key : serverPersonKey(card) ?? key);
     const group = groups.get(id);
     if (group) group.cards.push(card);
     else groups.set(id, { id, cards: [card] });
   }
   for (const person of groups.values()) {
     person.cards.sort((a, b) =>
-      Date.parse(b.capturedAt ?? b.lastMetOn) - Date.parse(a.capturedAt ?? a.lastMetOn));
+      Date.parse(b.capturedAt ?? b.lastMetOn) - Date.parse(a.capturedAt ?? a.lastMetOn) ||
+      (b.serverCardId ?? 0) - (a.serverCardId ?? 0));
   }
   return [...groups.values()];
 }
@@ -25,7 +35,7 @@ function normalize(value?: string | null) {
   return (value ?? '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 }
 
-export function findCandidates(info: CardInfo, people: Person[]): Candidate[] {
+export function findCandidates(info: Pick<ContactCard, 'name' | 'email'>, people: Person[]): Candidate[] {
   const name = normalize(info.name);
   const email = normalize(info.email);
   if (!name && !email) return [];

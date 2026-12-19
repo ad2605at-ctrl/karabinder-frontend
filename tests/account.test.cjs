@@ -33,6 +33,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   let conversationPosts = 0;
   const edits = [];
   const conversationTags = new Map();
+  const personLinks = new Map();
+  let linkFailure, linkWrites = 0;
   const cardTags = [{id:1,name:'名刺の候補',source:'auto'}];
   let failTagSave = false;
   const scopeReads = [];
@@ -208,6 +210,15 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name === 'react-native') return native;
       if (name === 'react-native-safe-area-context') return {SafeAreaView: 'SafeAreaView', SafeAreaProvider: 'SafeAreaProvider'};
       if (name.endsWith('/records')) return {
+        PersonLinksChanged: class extends Error {},
+        loadPersonLinks: async account => personLinks.get(account) ?? new Map(),
+        savePersonLink: async (account,id,link,expected) => {
+          linkWrites++;
+          if (linkFailure) throw linkFailure;
+          const next = new Map(expected).set(id, link);
+          personLinks.set(account, next);
+          return next;
+        },
         loadTagIndex: async account => {
           const tags = new Map();
           for (const [key,names] of conversationTags) {
@@ -258,7 +269,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
-      return load(relative + (/AccountGate|CardDetailScreen|CardFilterScreen|MailDraftScreen|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|ConversationTags|Recordings|ExportScreen/.test(name) ? '.tsx' : '.ts'));
+      return load(relative + (/AccountGate|CardDetailScreen|CardFilterScreen|MailDraftScreen|PersonLinkScreen|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|ConversationTags|Recordings|ExportScreen/.test(name) ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
       URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});
@@ -303,6 +314,102 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   assert.equal(cards().filter(card => card.name === '確定済み').length, 1);
   assert(!cards().some(card => card.name.startsWith('読み取り下書き-')));
   assert(cards().some(card => card.note === 'Aの記録'));
+  await t.test('move only the displayed card, cancel, retry, restore after restart and rejoin after a name change', async () => {
+    async function open(id) {
+      const item = cards().find(card => card.id === id);
+      const row = ui.root.findByType('FlatList').props.renderItem({item});
+      await act(async () => row.props.onPress());
+    }
+    await open('server-4');
+    await press('開く');
+    await press('人物の整理');
+    assert(hasText('以前の会社'));
+    await press('この名刺を別人に分ける');
+    await press('キャンセル');
+    assert.equal(linkWrites,0);
+    await press('この名刺を別人に分ける');
+    linkFailure = Error('disk full');
+    await press('分ける');
+    assert(hasText('変更を保存できませんでした。内容を確認してもう一度お試しください。'));
+    assert.equal(cards().find(c=>c.id==='server-4').history.length,2);
+    linkFailure = undefined;
+    const confirm = ui.root.findAllByType('Pressable').find(b => b.findAllByType('Text')
+      .some(text => text.children.includes('分ける'))).props.onPress;
+    await act(async () => { await Promise.all([confirm(),confirm()]); });
+    assert.equal(linkWrites,2);
+    assert(hasText('名刺を別人に分けました'));
+    await restart();
+    assert.equal(cards().find(c=>c.id==='server-4').history[0].note,'再会のメモ');
+    const detached = cards().find(c=>c.history?.[0].serverCardId===4);
+    assert.equal(detached.history.length,1);
+    assert.notEqual(detached.id,'server-4');
+    await open(detached.id);
+    await press('人物の整理');
+    assert(!hasText('この名刺を別人に分ける'));
+    assert(hasText('変更前の人物'));
+    await press('この人物に追加');
+    await press('キャンセル');
+    assert.equal(linkWrites,2);
+    await press('この人物に追加');
+    await press('追加する');
+    assert(hasText('この人物に名刺を追加しました'));
+    assert.equal(cards().find(c=>c.id==='server-4').history.length,2);
+    assert.equal(edits.length,0);
+    const {ApiError} = load('src/session.ts');
+    for (const status of [404,409]) {
+      await open('server-4');
+      await press('人物の整理');
+      await press('この名刺を別人に分ける');
+      linkFailure = new ApiError(status);
+      await press('分ける');
+      assert(hasText(status === 404 ? '名刺または追加先が見つかりません。' :
+        '人物の情報が変わりました。一覧を読み直して選び直してください。'));
+      assert(!hasText('分ける'));
+      await press('一覧を再読み込み');
+      assert.equal(cards().find(c=>c.id==='server-4').history.length,2);
+    }
+    linkFailure = undefined;
+    personLinks.clear();
+    await restart();
+  });
+  await t.test('person_id on linked OCR cards and legacy local groups coexist', async () => {
+    linked.person_id = 101;
+    server.person_id = 102;
+    await restart();
+    assert.equal(cards().find(c=>c.id==='person-101').history[0].id,'linked');
+    assert.equal(cards().find(c=>c.id==='person-101').history[0].serverPersonId,101);
+    assert.equal(cards().find(c=>c.id==='server-4').history.length,2);
+    // 既存の端末内の所属はサーバーの値で上書きしない。
+    delete server.person_id;
+    delete linked.person_id;
+    await restart();
+  });
+  await t.test('a confirmed namesake can join an existing group without moving the other cards', async () => {
+    await press('＋ 登録');
+    const registration = ui.root.findByType('RegistrationScreen').props;
+    const record = {id:'new-19',lastMetOn:'2026-12-20',note:'本人確認',cardInfo:{name:'現在の氏名',company:'会社C'}};
+    await act(async () => registration.onDone(record));
+    const open = async id => {
+      const item = cards().find(c=>c.id===id);
+      const row = ui.root.findByType('FlatList').props.renderItem({item});
+      await act(async () => row.props.onPress());
+      await press('人物の整理');
+    };
+    await open(record.id);
+    assert(hasText('新会社'));
+    await press('この人物に追加');
+    await press('追加する');
+    const group = () => cards().find(c=>c.id==='server-4');
+    assert.equal(group().history.length,3);
+    assert.equal(group().history[0].note,'本人確認');
+    await open('server-4');
+    await press('この名刺を別人に分ける');
+    await press('分ける');
+    assert.deepEqual(Array.from(group().history,c=>c.id),['second','server-4']);
+    assert(cards().some(c=>c.history?.length===1 && c.note==='本人確認'));
+    personLinks.clear();
+    await restart();
+  });
   await t.test('filters combine industry, common tags, history and the existing keyword on one card', async () => {
     const all = cards().length;
     await press('絞込');

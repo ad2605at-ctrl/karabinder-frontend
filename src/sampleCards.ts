@@ -15,6 +15,7 @@ export type ContactCard = {
   isDraft?: boolean;
   history?: ContactCard[];
   personId?: string;
+  serverPersonId?: number;
   capturedAt?: string;
   audioClips?: AudioClip[];
   email?: string | null;

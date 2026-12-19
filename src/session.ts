@@ -285,8 +285,12 @@ export async function loadAccountCards(session: Session): Promise<ContactCard[]>
     if (!Array.isArray(page)) throw new Error('名刺一覧を読み取れませんでした。');
     for (const card of page) {
       if (isPendingName(card.name)) continue;
+      if (card.person_id !== undefined && (!Number.isSafeInteger(card.person_id) || card.person_id < 1)) {
+        throw new Error('人物IDを読み取れませんでした。');
+      }
       cards.push({
         id: 'server-' + card.id, serverCardId: card.id, name: card.name, company: card.company,
+        serverPersonId: card.person_id,
         department: card.department, jobTitle: card.job_title,
         industry: normalizeIndustry(card.industry), tags: cardTags(card.tags),
         email: card.email, phone: card.phone,

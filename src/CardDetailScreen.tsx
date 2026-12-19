@@ -6,6 +6,7 @@ import { addServerConversation, loadCardHistory, saveServerEdit, Unauthorized, u
 import { ConversationForm } from './ConversationForm';
 import { ConversationDetails } from './ConversationDetails';
 import { MailDraftScreen } from './MailDraftScreen';
+import { PersonLinkScreen, type PersonActions } from './PersonLinkScreen';
 import { ConversationTags } from './ConversationTags';
 import { conversationDate, newestFirst, type Conversation, type NewConversation } from './conversations';
 import { normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
@@ -150,7 +151,8 @@ function ConversationHistory({ items, selected, select, add, saving, children }:
 
 export function CardDetailScreen({ card: personCard, onBack, session, expired, saveLocalIndustry,
   saveLocalEdit, reflectServerInfo, addLocalConversation, reflectHistory, reflectTags,
-  initialCardId, initialMeetingId }: AccountProps & {
+  initialCardId, initialMeetingId, personActions }: AccountProps & {
+  personActions: PersonActions;
   initialCardId?: ContactCard['id']; initialMeetingId?: number;
   addLocalConversation: (id: string, value: NewConversation) => Promise<number>;
   reflectHistory: (id: number, detail: CardHistory) => void;
@@ -169,7 +171,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
   const info = history.detail?.info;
   const card = info ? { ...selected, ...info, jobTitle: info.job_title } : selected;
   const [saving, setSaving] = useState(false);
-  const [mode, setMode] = useState<'detail' | 'edit' | 'add' | 'mail'>('detail');
+  const [mode, setMode] = useState<'detail' | 'edit' | 'add' | 'mail' | 'person'>('detail');
   const [notice, setNotice] = useState('');
   const [meetingId, setMeetingId] = useState(initialMeetingId);
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -236,7 +238,9 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
       <SafeAreaProvider>
         <SafeAreaView style={styles.screen}>
           <View style={styles.page}>
-            {mode === 'mail' && meeting ? <MailDraftScreen key={card.id + ':' + meeting.id}
+            {mode === 'person' ? <PersonLinkScreen key={card.id} card={card} currentId={String(personCard.id)}
+              actions={personActions} saving={saving} setSaving={setSaving} cancel={cancel} expired={expired} />
+            : mode === 'mail' && meeting ? <MailDraftScreen key={card.id + ':' + meeting.id}
               session={session} expired={expired} card={card} meeting={meeting} close={cancel} />
             : mode === 'add' ? <ConversationForm card={card} save={add} cancel={cancel}
               saving={saving} setSaving={setSaving} expired={expired} />
@@ -268,6 +272,13 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
               <Text selectable style={styles.company}>{card.company?.trim() || '会社名未登録'}</Text>
               {!!card.department && <Text selectable style={styles.company}>{card.department}</Text>}
               {!!card.jobTitle && <Text selectable style={styles.company}>{card.jobTitle}</Text>}
+              {!card.isSample && !card.isDraft && (
+                <Pressable accessibilityRole="button" disabled={saving || (!!card.serverCardId && !history.detail && !history.failed)}
+                  style={styles.sectionButton} onPress={() => setMode('person')}>
+                  <Text style={styles.backLabel}>人物の整理</Text>
+                  <Text style={styles.secondary}>名刺 {personCard.history?.length ?? 1}件</Text>
+                </Pressable>
+              )}
               {card.serverCardId ? (
                 <ServerHistory key={card.serverCardId} id={card.serverCardId} session={session} expired={expired}
                   history={history} saving={saving} setSaving={setSaving}>{conversations}</ServerHistory>
