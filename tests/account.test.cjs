@@ -55,9 +55,19 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       return player;
     },
   };
+  const exportsShared = [];
+  let shareAction = 'dismissedAction', exportStatus = 200;
+  native.Platform = {OS:'ios'};
+  native.Share = {dismissedAction:'dismissedAction', share:async ({url}) => {
+    const file = files.findLast(item => item.uri === url && item.exists);
+    exportsShared.push(file.csv);
+    if (shareAction === 'error') throw Error();
+    return {action:shareAction};
+  }};
   class CacheFile {
     constructor(dir, name) { this.uri = dir + name; files.push(this); }
     create() { this.exists = true; }
+    async write(csv) { await Promise.resolve(); this.csv = csv; }
     delete() { this.exists = false; }
     writableStream() { return new WritableStream({write: bytes => { this.size = bytes.length; }}); }
   }
@@ -78,6 +88,14 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     const header = options.headers.Authorization;
     assert(['Bearer test-a', 'Bearer test-b'].includes(header));
     const who = header.slice(-1);
+    if (pathname === '/exports/cards.csv') {
+      assert.equal(who, 'a');
+      assert.equal(options.headers.Accept,'text/csv');
+      return new Response('\uFEFFID,氏名,会社名,部署,役職,業界,電話番号,メールアドレス,最後に会った日時,最新の会話の要約\r\n' +
+        '4,過去の氏名,以前の会社,営業部,部長,製造,0123,test@example.com,2026-11-01 17:00,初回の要約\r\n' +
+        '9,過去の氏名,以前の会社,,,,,,2026-11-01 17:00,選択していない会話\r\n',
+        {status:exportStatus,headers:{'Content-Type':'text/csv; charset=utf-8'}});
+    }
     if (pathname.startsWith('/conversations/') && !options.method) {
       reads.push({url, signal: options.signal});
       if (pathname === '/conversations/21/audio') {
@@ -140,6 +158,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   }
 
   function load(file) {
+    file = path.normalize(file);
     if (modules.has(file)) return modules.get(file);
     const output = {};
     modules.set(file, output);
@@ -147,6 +166,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX},
     }).outputText;
     function resolve(name) {
+      if (name === 'expo-sharing') return {};
+      if (name === 'csv-parse/browser/esm/sync') return require(name);
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
       if (name === 'expo-secure-store') return store;
       if (name === 'expo-audio') return audio;
@@ -192,7 +213,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
-      return load(relative + (/AccountGate|CardDetailScreen|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|Recordings/.test(name) ? '.tsx' : '.ts'));
+      return load(relative + (/AccountGate|CardDetailScreen|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|Recordings|ExportScreen/.test(name) ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
       URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});
@@ -551,6 +572,70 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     assert(!hasText('編集'));
     assert(!hasText('＋ 会話を追加'));
     await press('戻る');
+  });
+  await t.test('export a local card without network and retain the original on cancel', async () => {
+    await press('CSV出力');
+    const data = ui.root.findAllByType('FlatList').at(-1).props.data;
+    assert(!data.some(card => card.isSample || card.isDraft));
+    await type('出力する名刺を検索','新会社');
+    await press('表示分をすべて選択');
+    offline = true;
+    await press('出力内容を確認');
+    await press('会話日時（日本時間）・会話の要約');
+    await press('CSVを保存・共有（1行）');
+    assert.equal(exportsShared.at(-1), '\uFEFF"氏名","会社名"\r\n"現在の氏名","新会社"\r\n');
+    assert(!files.at(-1).exists && hasText('共有をキャンセルしました。選択内容はそのままです。'));
+    await press('戻る');
+    await press('キャンセル');
+    assert(cards().some(card => card.name === '現在の氏名'));
+    offline = false;
+  });
+  await t.test('CSV preserves quotes, line breaks and Japanese dates, and escapes formulas', async () => {
+    const {makeCsv,prepareExport,defaultFields} = load('src/csvExport.ts');
+    const card = {id:'a', name:'=1+2', company:'テスト,"商事"', phone:'+81',
+      conversations:[{id:1,met_at:'2026-12-17T15:30:00Z',summary:' 資料\r\nを送る'}]};
+    const [row] = await prepareExport([card], {}, new AbortController().signal);
+    const csv = makeCsv([row],{...defaultFields,contact:true});
+    assert.equal(csv.charCodeAt(0),0xfeff);
+    const data = require('csv-parse/browser/esm/sync').parse(csv,{bom:true});
+    assert.deepEqual(data[1],["'=1+2",card.company,"'+81",'','2026-12-18 00:30',card.conversations[0].summary]);
+    assert.throws(() => makeCsv([row],{...defaultFields,identity:false,meeting:false}));
+    await assert.rejects(prepareExport([{...card,isDraft:true}], {},new AbortController().signal));
+    await assert.rejects(prepareExport([{...card,isSample:true}], {},new AbortController().signal));
+  });
+  await t.test('an incomplete export or expired session cannot share a partial file', async () => {
+    const {prepareExport} = load('src/csvExport.ts');
+    const {Unauthorized} = load('src/session.ts');
+    const opts = [{id:'server-2',serverCardId:2},{id:'server-4',serverCardId:4}];
+    const attempt = () => prepareExport(opts, {token:'test-a'}, new AbortController().signal);
+    await assert.rejects(attempt, /対象の名刺/);
+    exportStatus = 401;
+    try { await assert.rejects(attempt, Unauthorized); } finally { exportStatus = 200; }
+  });
+  await t.test('CSV preview filters server IDs, selects individual meetings, and retries after failure', async () => {
+    await press('CSV出力');
+    await type('出力する名刺を検索', server.name);
+    await press('表示分をすべて選択');
+    exportStatus = 404;
+    await press('出力内容を確認');
+    assert(hasText('CSV出力APIが見つかりません。バックエンドを更新してください。'));
+    exportStatus = 200;
+    await press('出力内容を確認');
+    assert(hasText('会話を選び直す'));
+    shareAction = 'error';
+    await press('CSVを保存・共有（1行）');
+    assert(!files.at(-1).exists && hasText('CSVを出力できませんでした。元の記録は残っています。もう一度お試しください。'));
+    assert(exportsShared.at(-1).includes('初回の要約'));
+    assert(!/選択していない会話|test@example.com/.test(exportsShared.at(-1)));
+    shareAction = 'sharedAction';
+    await press('会話を選び直す');
+    await press('他の要約');
+    await press('電話番号・メールアドレス');
+    await press('CSVを保存・共有（2行）');
+    assert(hasText('CSVを共有先に渡しました。'));
+    assert(exportsShared.at(-1).includes('他の要約') && exportsShared.at(-1).includes('test@example.com'));
+    assert(!files.at(-1).exists);
+    await press('閉じる');
   });
   await press('サインアウト');
   assert.equal(secure.size, 0);
