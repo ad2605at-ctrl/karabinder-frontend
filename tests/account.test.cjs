@@ -59,6 +59,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     },
   };
   const exportsShared = [];
+  const mailRequests = [], clipboard = [];
+  let mailStatus = 200, waitForMail, invalidMail = false, failCopy = false;
   let shareAction = 'dismissedAction', exportStatus = 200;
   native.Platform = {OS:'ios'};
   native.Share = {dismissedAction:'dismissedAction', share:async ({url}) => {
@@ -91,6 +93,14 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     const header = options.headers.Authorization;
     assert(['Bearer test-a', 'Bearer test-b'].includes(header));
     const who = header.slice(-1);
+    if (pathname.endsWith('/draft-message')) {
+      assert.equal(options.method, 'POST');
+      assert.equal(options.headers['Content-Type'], 'application/json');
+      assert.equal(who, 'a');
+      mailRequests.push({pathname, payload:JSON.parse(options.body), signal:options.signal});
+      if (waitForMail) await waitForMail;
+      return reply(mailStatus, {subject:invalidMail ? '' : '面談のお礼', body:'ご担当者様\nありがとうございました。'});
+    }
     if (pathname === '/exports/cards.csv') {
       assert.equal(who, 'a');
       assert.equal(options.headers.Accept,'text/csv');
@@ -182,6 +192,11 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     }).outputText;
     function resolve(name) {
       if (name === 'expo-sharing') return {};
+      if (name === 'expo-clipboard') return {setStringAsync:async text => {
+        if (failCopy) return false;
+        clipboard.push(text);
+        return true;
+      }};
       if (name === 'csv-parse/browser/esm/sync') return require(name);
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
       if (name === 'expo-secure-store') return store;
@@ -243,7 +258,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
-      return load(relative + (/AccountGate|CardDetailScreen|CardFilterScreen|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|ConversationTags|Recordings|ExportScreen/.test(name) ? '.tsx' : '.ts'));
+      return load(relative + (/AccountGate|CardDetailScreen|CardFilterScreen|MailDraftScreen|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|ConversationTags|Recordings|ExportScreen/.test(name) ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
       URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});
@@ -393,6 +408,12 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const row = ui.root.findByType('FlatList').props.renderItem({item: group});
   await act(async () => { row.props.onPress(); });
   assert(hasText('再会のメモ'));
+  await t.test('a local registration never sends a draft request', async () => {
+    await press('その他の操作');
+    assert(hasText('メールの下書きは、サーバーに保存した名刺の会話で作成できます。'));
+    assert(!hasText('フォローメールの下書き'));
+    assert.equal(mailRequests.length,0);
+  });
   await t.test('manual tags work without suggestions, including retry and cancellation', async () => {
     await press('タグを編集');
     assert(hasText('候補がありません。手入力で追加できます。'));
@@ -446,6 +467,83 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   await press('開く');
   assert(hasText('初回のメモ') && hasText('初回の要約'));
   assert(!hasText('再会のメモ'));
+  await t.test('draft the selected conversation only, edit and copy without saving or sending', async () => {
+    await press('他の要約');
+    await press('その他の操作');
+    await press('フォローメールの下書き');
+    assert(hasText('他の要約') && !hasText('初回の要約'));
+    assert.equal(mailRequests.length,0);
+    await press('下書きを作成');
+    assert.equal(mailRequests[0].pathname,'/conversations/22/draft-message');
+    assert.deepEqual(mailRequests[0].payload,{purpose:'thanks'});
+    assert.equal(input('メールの件名').value,'面談のお礼');
+    assert.equal(input('メールの本文').value,'ご担当者様\nありがとうございました。');
+    await type('メールの件名','編集後の件名');
+    await type('メールの本文','編集後\nの本文');
+    await press('件名をコピー');
+    assert(hasText('件名をコピーしました。'));
+    failCopy = true;
+    await press('本文をコピー');
+    assert(hasText('コピーできませんでした。入力欄を長押ししてコピーしてください。'));
+    failCopy = false;
+    await press('本文をコピー');
+    assert.deepEqual(clipboard,['編集後の件名','編集後\nの本文']);
+    assert.equal(conversations[1].summary,'他の要約');
+    assert.equal(edits.length,0);
+    await press('詳細に戻る');
+    assert(hasText('他の要約'));
+    await press('展示会');
+  });
+  await t.test('handle model failure, missing summary and invalid response with purpose-preserving retry', async () => {
+    await press('その他の操作');
+    await press('フォローメールの下書き');
+    await press('打ち合わせの依頼');
+    mailStatus = 503;
+    await press('下書きを作成');
+    assert(hasText('メールを生成できませんでした。時間をおいて再試行してください。'));
+    mailStatus = 404;
+    await press('再試行');
+    assert(hasText('会話または要約が見つかりません。詳細を開き直して確認してください。'));
+    mailStatus = 200;
+    invalidMail = true;
+    await press('再試行');
+    assert(hasText('再試行') && !hasText('本文をコピー'));
+    invalidMail = false;
+    await press('再試行');
+    assert.equal(mailRequests.length,5);
+    for (const req of mailRequests.slice(1)) {
+      assert.equal(req.pathname,'/conversations/21/draft-message');
+      assert.deepEqual(req.payload,{purpose:'meeting'});
+    }
+    assert.equal(input('メールの件名').value,'面談のお礼');
+    await press('下書きを破棄して目的を選び直す');
+    await press('資料の送付');
+    await press('下書きを作成');
+    assert.deepEqual(mailRequests.at(-1).payload,{purpose:'material'});
+    await press('詳細に戻る');
+  });
+  await t.test('double taps, cancellation and leaving do not leak a draft to another meeting', async () => {
+    await press('その他の操作');
+    await press('フォローメールの下書き');
+    let finish;
+    waitForMail = new Promise(resolve => { finish = resolve; });
+    const start = ui.root.findAllByType('Pressable').find(node =>
+      node.findAllByType('Text').some(text => text.children.includes('下書きを作成'))).props.onPress;
+    const before = mailRequests.length;
+    await act(async () => { void start(); void start(); });
+    assert.equal(mailRequests.length,before+1);
+    assert(hasText('生成中… 1分以上かかる場合があります。'));
+    await press('待機をやめる');
+    assert(mailRequests.at(-1).signal.aborted && hasText('下書きを作成'));
+    await act(async () => { void start(); });
+    await press('詳細に戻る');
+    assert(mailRequests.at(-1).signal.aborted);
+    await press('他の要約');
+    await act(async () => { finish(); });
+    waitForMail = undefined;
+    assert(!hasText('本文をコピー') && hasText('他の要約'));
+    await press('展示会');
+  });
   await t.test('per-meeting tags stay separate from card tags and survive a lost POST response', async () => {
     assert(!hasText('VIP'));
     await press('タグを編集');
@@ -676,6 +774,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     await type('会話の要約','端末の再会');
     await press('保存');
     assert(hasText('端末の再会') && !hasText('端末の追記'));
+    await press('その他の操作');
+    assert(!hasText('フォローメールの下書き'));
     await press('メモ');
     await press('録音');
     assert(hasText('メモはありません。') && hasText('録音はありません。'));
@@ -696,6 +796,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     }
     await openRow(cards().find(c => c.id === 'linked'));
     assert(hasText('まだ会話がありません。'));
+    await press('その他の操作');
+    assert(!hasText('フォローメールの下書き'));
     await press('文字起こし原文');
     await press('メモ');
     await press('録音');
@@ -720,8 +822,26 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     await type('氏名・会社名で検索','');
     await openRow(cards().find(c=>c.isSample));
     assert(!hasText('編集'));
+    assert(!hasText('その他の操作'));
     assert(!hasText('＋ 会話を追加'));
     await press('戻る');
+  });
+  await t.test('a server meeting without a summary explains how to enable drafts', async () => {
+    const before = mailRequests.length;
+    const saved = conversations[0].summary;
+    conversations[0].summary = null;
+    try {
+      const row = ui.root.findByType('FlatList').props.renderItem({item:cards().find(c=>c.id==='server-4')});
+      await act(async () => { row.props.onPress(); });
+      await press('開く');
+      await press('その他の操作');
+      assert(hasText('メールの下書きには会話の要約が必要です。「編集」で要約を入力してください。'));
+      assert(!hasText('フォローメールの下書き'));
+      assert.equal(mailRequests.length,before);
+      await press('戻る');
+    } finally {
+      conversations[0].summary = saved;
+    }
   });
   await t.test('export a local card without network and retain the original on cancel', async () => {
     await press('CSV出力');

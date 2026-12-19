@@ -13,6 +13,12 @@ export type Session = {
 
 export class Unauthorized extends Error {}
 
+export class ApiError extends Error {
+  constructor(readonly status: number) {
+    super(`APIがエラーを返しました（HTTP ${status}）。`);
+  }
+}
+
 export function apiUrl() {
   const value = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/+$/, '');
   if (!value || !/^https?:\/\//i.test(value)) {
@@ -29,17 +35,18 @@ async function serverKey() {
   return Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, apiUrl());
 }
 
-export async function request(path: string, options: RequestInit) {
+export async function request(path: string, options: RequestInit,
+  timeoutMs = options.body instanceof FormData ? 60000 : 15000) {
   const url = apiUrl() + path;
   const controller = new AbortController();
   const cancel = () => controller.abort();
   if (options.signal?.aborted) cancel();
   options.signal?.addEventListener('abort', cancel);
-  const timeout = setTimeout(cancel, options.body instanceof FormData ? 60000 : 15000);
+  const timeout = setTimeout(cancel, timeoutMs);
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
     if (response.status === 401) throw new Unauthorized();
-    if (!response.ok) throw new Error(`APIがエラーを返しました（HTTP ${response.status}）。`);
+    if (!response.ok) throw new ApiError(response.status);
     return await response.json();
   } catch (error) {
     if (error instanceof TypeError || controller.signal.aborted) {
@@ -54,6 +61,23 @@ export async function request(path: string, options: RequestInit) {
 
 export function bearer(token: string) {
   return { Authorization: 'Bearer ' + token };
+}
+
+export type MailPurpose = 'thanks' | 'meeting' | 'material';
+export type MailDraft = { subject: string; body: string };
+
+export async function generateMail(session: Session, conversationId: number,
+  purpose: MailPurpose, signal: AbortSignal): Promise<MailDraft> {
+  // CPUでの生成は数分かかるため、このリクエストだけサーバーの既定上限（600秒）より長く待つ。
+  const result = await request('/conversations/' + conversationId + '/draft-message', {
+    method: 'POST', headers: { ...bearer(session.token), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ purpose }), signal,
+  }, 630000);
+  if (typeof result?.subject !== 'string' || !result.subject.trim() || /[\r\n]/.test(result.subject) ||
+      typeof result.body !== 'string' || !result.body.trim()) {
+    throw new Error('メールの下書きを読み取れませんでした。');
+  }
+  return { subject: result.subject, body: result.body };
 }
 
 async function identify(token: string, expiresAt: number, server: string): Promise<Session> {

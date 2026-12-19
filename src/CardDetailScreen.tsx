@@ -5,6 +5,7 @@ import type { ContactCard } from './sampleCards';
 import { addServerConversation, loadCardHistory, saveServerEdit, Unauthorized, updateCardIndustry, type CardHistory, type Session } from './session';
 import { ConversationForm } from './ConversationForm';
 import { ConversationDetails } from './ConversationDetails';
+import { MailDraftScreen } from './MailDraftScreen';
 import { ConversationTags } from './ConversationTags';
 import { conversationDate, newestFirst, type Conversation, type NewConversation } from './conversations';
 import { normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
@@ -168,7 +169,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
   const info = history.detail?.info;
   const card = info ? { ...selected, ...info, jobTitle: info.job_title } : selected;
   const [saving, setSaving] = useState(false);
-  const [mode, setMode] = useState<'detail' | 'edit' | 'add'>('detail');
+  const [mode, setMode] = useState<'detail' | 'edit' | 'add' | 'mail'>('detail');
   const [notice, setNotice] = useState('');
   const [meetingId, setMeetingId] = useState(initialMeetingId);
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -186,6 +187,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
   }
   const meeting = items.find(item => item.id === meetingId) ?? items[0];
   const details = <ConversationDetails key={card.id + ':' + (meeting?.id ?? 'none')}
+    openMail={() => setMode('mail')} saving={saving}
     session={session} expired={expired} card={card} meeting={meeting} notes={history.detail?.notes} />;
   const conversations = <ConversationHistory items={items} selected={meeting} saving={saving}
     add={() => { setNotice(''); setMode('add'); }}
@@ -234,7 +236,9 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
       <SafeAreaProvider>
         <SafeAreaView style={styles.screen}>
           <View style={styles.page}>
-            {mode === 'add' ? <ConversationForm card={card} save={add} cancel={cancel}
+            {mode === 'mail' && meeting ? <MailDraftScreen key={card.id + ':' + meeting.id}
+              session={session} expired={expired} card={card} meeting={meeting} close={cancel} />
+            : mode === 'add' ? <ConversationForm card={card} save={add} cancel={cancel}
               saving={saving} setSaving={setSaving} expired={expired} />
             : mode === 'edit' ? <DetailEditor card={card} detail={history.detail} save={save} cancel={cancel}
               saving={saving} setSaving={setSaving} expired={expired} /> : <>

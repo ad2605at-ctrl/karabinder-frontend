@@ -46,8 +46,9 @@ function Transcript({ session, expired, cardId, id }: Account & { cardId: number
   return <Text selectable style={styles.body}>{text?.trim() ? text : '文字起こしは未生成です。'}</Text>;
 }
 
-export function ConversationDetails({ card, meeting, notes, session, expired }: Account & {
+export function ConversationDetails({ card, meeting, notes, session, expired, saving, openMail }: Account & {
   card: ContactCard; meeting?: Conversation; notes?: CardHistory['notes'];
+  saving: boolean; openMail: () => void;
 }) {
   // 端末の録音と手入力メモは登録時の記録だけに属し、サーバーのメモは名刺全体で共有する。
   const original = meeting?.id === 0;
@@ -76,10 +77,21 @@ export function ConversationDetails({ card, meeting, notes, session, expired }: 
       <Recordings session={session} expired={expired} audioId={audioId}
         clips={original ? card.audioClips : undefined} />
     </Section>
+    {!card.isSample && <Section title="その他の操作">
+      {!serverId ? <Text style={styles.body}>{!card.serverCardId
+        ? 'メールの下書きは、サーバーに保存した名刺の会話で作成できます。'
+        : 'メールの下書きには「＋ 会話を追加」で保存した会話を選んでください。'}</Text>
+        : !meeting?.summary?.trim() ? <Text style={styles.body}>
+          メールの下書きには会話の要約が必要です。「編集」で要約を入力してください。
+        </Text> : <Pressable accessibilityRole="button" onPress={openMail} disabled={saving} style={styles.mail}>
+          <Text style={styles.action}>フォローメールの下書き</Text>
+        </Pressable>}
+    </Section>}
   </View>;
 }
 
 const styles = StyleSheet.create({
+  mail: { minHeight: 48, alignItems: 'center', justifyContent: 'center', backgroundColor: '#e2e8e0', borderRadius: 10 },
   toggle: {
     minHeight: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     gap: 12, borderTopWidth: StyleSheet.hairlineWidth, borderColor: '#bdc8be',
