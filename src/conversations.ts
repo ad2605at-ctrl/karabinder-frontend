@@ -2,6 +2,7 @@ export type Conversation = {
   id: number;
   card_id?: number;
   audio_url?: string | null;
+  pain_points?: string[];
   met_at: string;
   event_name?: string | null;
   summary?: string | null;
@@ -12,6 +13,21 @@ export type NewConversation = {
   event_name: string | null;
   summary: string | null;
 };
+
+// バックエンドのタグと同じく全半角と前後の空白を統一し、英字の大小は区別する。
+export function normalizeTag(name: string) {
+  return name.normalize('NFKC').trim();
+}
+
+export function validTag(name: string) {
+  return !!name && name === normalizeTag(name) && [...name].length <= 50 && !/[\r\n\0]/.test(name);
+}
+
+export function tagSuggestions(meeting: Conversation, originalNote?: string) {
+  const text = [meeting.summary, meeting.id === 0 ? originalNote : ''].join('\n').normalize('NFKC');
+  const hashtags = Array.from(text.matchAll(/(?:^|\s)#([^\s#、。！？,!?]+)/gu), match => match[1]);
+  return [...new Set([...(meeting.pain_points ?? []), ...hashtags].map(normalizeTag).filter(Boolean))];
+}
 
 export function newestFirst(a: Conversation, b: Conversation) {
   return Date.parse(b.met_at) - Date.parse(a.met_at) || b.id - a.id;
@@ -51,6 +67,8 @@ export function isConversation(value: unknown): value is Conversation {
   if (!value || typeof value !== 'object') return false;
   const item = value as Conversation;
   return Number.isSafeInteger(item.id) && item.id > 0 &&
+    (item.pain_points === undefined || (Array.isArray(item.pain_points) &&
+      item.pain_points.every(point => typeof point === 'string'))) &&
     typeof item.met_at === 'string' && Number.isFinite(Date.parse(item.met_at)) &&
     (item.event_name == null || typeof item.event_name === 'string') &&
     (item.summary == null || typeof item.summary === 'string');

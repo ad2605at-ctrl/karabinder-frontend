@@ -24,7 +24,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const server = {id: 4, name: '過去の氏名', company: '以前の会社', phone:'03-0000-0000', created_at: '2026-11-01T08:00:00Z'};
   const conversations = [
     {id: 21, card_id: 4, met_at: '2026-11-01T08:00:00Z', event_name: '展示会', summary: '初回の要約',
-      audio_url:'/conversations/21/audio'},
+      audio_url:'/conversations/21/audio', pain_points:['二重入力', '二重入力', '在庫不足']},
     {id: 22, card_id: 4, met_at: '2026-10-10T08:00:00Z', summary: '他の要約'},
   ];
   const notes = [{id:31, card_id:4, body:'初回のメモ'}, {id:32, card_id:4, body:'別のメモ'}];
@@ -32,6 +32,9 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   let dropResponse = false;
   let conversationPosts = 0;
   const edits = [];
+  const conversationTags = new Map();
+  const cardTags = [{id:1,name:'名刺の候補',source:'auto'}];
+  let failTagSave = false;
   const scopeReads = [];
   const modules = new Map();
   const stateListeners = new Set();
@@ -115,6 +118,17 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       }
       return reply(200, {...linked, conversations:[], notes:[]});
     }
+    if (pathname === '/cards/4/tags') {
+      assert.equal(options.method,'POST');
+      assert.equal(who,'a');
+      const {name} = JSON.parse(options.body);
+      const attached = cardTags.find(tag => tag.name === name);
+      if (attached) return reply(200,attached);
+      const tag = {id:cardTags.length+1,name,source:'manual'};
+      cardTags.push(tag);
+      if (dropResponse) throw new TypeError('connection lost');
+      return reply(201,tag);
+    }
     if (pathname === '/cards/4') {
       assert.equal(who, 'a');
       if (options.method === 'PATCH') {
@@ -124,7 +138,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
         Object.assign(server, body);
         return reply(200, {...server, industry});
       }
-      return reply(200, structuredClone({...server, industry, conversations, notes}));
+      return reply(200, structuredClone({...server, industry, conversations, notes, tags:cardTags}));
     }
     if (pathname === '/cards/4/conversations') {
       assert.equal(who,'a');
@@ -178,6 +192,11 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name === 'react-native') return native;
       if (name === 'react-native-safe-area-context') return {SafeAreaView: 'SafeAreaView', SafeAreaProvider: 'SafeAreaProvider'};
       if (name.endsWith('/records')) return {
+        loadConversationTags: async (account,card,id) => conversationTags.get([account,card,id].join('/')) ?? [],
+        saveConversationTags: async (account,card,id,names) => {
+          if (failTagSave) throw Error();
+          conversationTags.set([account,card,id].join('/'),names);
+        },
         savedMediaUri: (key, record, file) => 'file:///' + record.id + '/' + file,
         updateLocalRecord: async (key, id, edit) => {
           assert(key.endsWith('-1'));
@@ -213,7 +232,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
-      return load(relative + (/AccountGate|CardDetailScreen|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|Recordings|ExportScreen/.test(name) ? '.tsx' : '.ts'));
+      return load(relative + (/AccountGate|CardDetailScreen|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|ConversationTags|Recordings|ExportScreen/.test(name) ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
       URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});
@@ -296,6 +315,26 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const row = ui.root.findByType('FlatList').props.renderItem({item: group});
   await act(async () => { row.props.onPress(); });
   assert(hasText('再会のメモ'));
+  await t.test('manual tags work without suggestions, including retry and cancellation', async () => {
+    await press('タグを編集');
+    assert(hasText('候補がありません。手入力で追加できます。'));
+    await type('課題タグ名',' ＶＩＰ ');
+    await press('追加');
+    await type('課題タグ名','VIP');
+    await press('追加');
+    assert(hasText('同じタグが選択されています。'));
+    await type('課題タグ名','');
+    failTagSave = true;
+    await press('タグを保存');
+    assert(hasText('保存できませんでした。もう一度「タグを保存」を押してください。'));
+    failTagSave = false;
+    await press('タグを保存');
+    assert(hasText('VIP') && !hasText('名刺にも追加'));
+    await press('タグを編集');
+    await press('VIP');
+    await press('編集をやめる');
+    assert(hasText('VIP'));
+  });
   await t.test('registration clips play one at a time, pause, resume and stop on leaving', async () => {
     await press('メモ');
     assert(!hasText('再会のメモ'));
@@ -329,6 +368,39 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   await press('開く');
   assert(hasText('初回のメモ') && hasText('初回の要約'));
   assert(!hasText('再会のメモ'));
+  await t.test('per-meeting tags stay separate from card tags and survive a lost POST response', async () => {
+    assert(!hasText('VIP'));
+    await press('タグを編集');
+    assert(hasText('名刺の候補') && hasText('二重入力'));
+    await press('二重入力');
+    await press('在庫不足');
+    await press('在庫不足');
+    await press('タグを保存');
+    assert(hasText('二重入力') && !hasText('在庫不足'));
+    assert.equal(cardTags.length,1);
+    await press('他の要約');
+    assert(!hasText('二重入力'));
+    await press('展示会');
+    assert(hasText('二重入力'));
+    dropResponse = true;
+    await press('名刺にも追加');
+    assert(hasText('名刺への追加を確認できませんでした。再度お試しください。'));
+    dropResponse = false;
+    await press('名刺にも追加');
+    assert(hasText('名刺に追加済み'));
+    assert.equal(cardTags.length,2);
+    await press('タグを編集');
+    await press('二重入力');
+    await press('タグを保存');
+    assert(!hasText('二重入力'));
+    assert.equal(cardTags.length,2);
+    await press('他の要約');
+    await press('タグを編集');
+    assert(hasText('二重入力'));
+    assert(!hasText('在庫不足'));
+    await press('編集をやめる');
+    await press('展示会');
+  });
   await t.test('transcript is lazy, checks the card and ignores responses after switching', async () => {
     assert.equal(reads.length, 0);
     invalidCard = true;

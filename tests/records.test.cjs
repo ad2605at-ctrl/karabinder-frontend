@@ -54,6 +54,8 @@ function setup(t) {
       name === './conversations' ? conversations : ({ Directory, File, Paths: { document: base } }) });
     return {
       loadRecords: () => output.loadRecords(accountKey),
+      saveTags: (...args) => output.saveConversationTags(accountKey, ...args),
+      loadTags: (...args) => output.loadConversationTags(accountKey, ...args),
       updateLocalIndustry: (...args) => output.updateLocalIndustry(accountKey, ...args),
       updateLocalRecord: (...args) => output.updateLocalRecord(accountKey, ...args),
       saveDraft: (...args) => output.saveDraft(accountKey, ...args),
@@ -70,6 +72,34 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+test('conversation tag candidates use only the active meeting and normalize duplicates', () => {
+  const {tagSuggestions,validTag} = require('../src/conversations.ts');
+  const item = {id:2, pain_points:[' 二重入力 ', 'ＶＩＰ'],summary:'相談 #二重入力 ＃在庫管理。 #VIP'};
+  assert.deepEqual(tagSuggestions(item,'#初回'),['二重入力','VIP','在庫管理']);
+  assert.deepEqual(tagSuggestions({id:0},'#初回'),['初回']);
+  assert(validTag('山'.repeat(50)));
+  for (const value of ['','　','ＶＩＰ','a\nb','山'.repeat(51)]) assert(!validTag(value));
+});
+
+test('tag revisions isolate accounts, cards and meetings and preserve previous data after failure', async t => {
+  const {store,load,fail} = setup(t);
+  await store.saveTags('server-5',9,['二重入力']);
+  for (const [key,id] of [['server-5',10],['server-6',9],['local-5',9]]) {
+    assert.equal((await store.loadTags(key,id)).length,0);
+  }
+  assert.equal((await load('test-2').loadTags('server-5',9)).length,0);
+  for (const step of ['write','move']) {
+    fail(step);
+    await assert.rejects(store.saveTags('server-5',9,['別の値']));
+    assert.deepEqual([...await load().loadTags('server-5',9)],['二重入力']);
+  }
+  fail('');
+  await assert.rejects(store.saveTags('server-5',9,['同じ','同じ']));
+  await assert.rejects(store.saveTags('../other',9,['別']));
+  await store.saveTags('server-5',9,[]);
+  assert.equal((await load().loadTags('server-5',9)).length,0);
+  assert.equal((await load().loadRecords()).records.length,0);
+});
 test('meeting times use local calendar days, accept number input and reject invalid dates', () => {
   const {parseMeeting, conversationDate, newestFirst} = require('../src/conversations.ts');
   const at = parseMeeting('２０２８０２２９', '０００５');
