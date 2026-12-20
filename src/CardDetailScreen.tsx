@@ -10,6 +10,7 @@ import { ConversationDetails } from './ConversationDetails';
 import { MailDraftScreen } from './MailDraftScreen';
 import { PersonLinkScreen, type PersonActions } from './PersonLinkScreen';
 import { ConversationTags } from './ConversationTags';
+import { ConversationActions, actionCardKey, type ActionManager } from './NextActions';
 import { conversationDate, newestFirst, type Conversation, type NewConversation } from './conversations';
 import { normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 import { DetailEditor } from './DetailEditor';
@@ -153,7 +154,8 @@ function ConversationHistory({ items, selected, select, add, saving, children }:
 
 export function CardDetailScreen({ card: personCard, onBack, session, expired, saveLocalIndustry,
   saveLocalEdit, reflectServerInfo, addLocalConversation, reflectHistory, reflectTags,
-  initialCardId, initialMeetingId, personActions, onUpdateParticipants, onDelete }: AccountProps & {
+  initialCardId, initialMeetingId, personActions, onUpdateParticipants, onDelete, actionManager, fromPending }: AccountProps & {
+  actionManager?: ActionManager; fromPending: boolean;
   personActions: PersonActions;
   onUpdateParticipants: (id: string, ids: string[]) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
@@ -210,7 +212,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
     const losesConversation = lastCard && personCard.history?.some(item => item.shared &&
       !people.some(person => person.id !== personCard.id && (item.participantIds?.includes(person.id)
         || person.id === item.ownerId)));
-    const message = [card.name, card.company, card.lastMetOn, impact,
+    const message = [card.name, card.company, card.lastMetOn, impact, '削除される会話のアクションも削除されます。',
       losesConversation && 'この人だけが参照できる過去の共有会話も削除されます。', '元に戻せません。'];
     Alert.alert('この名刺を削除しますか？', message.filter(Boolean).join('\n'), [
       { text: 'キャンセル', style: 'cancel' },
@@ -254,20 +256,29 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
   const [photoFailed, setPhotoFailed] = useState(false);
   const items = [...(history.detail?.conversations ?? card.conversations ?? [])];
   // ID 0 は端末の登録時の記録。従来のメモ・録音・要約を追加分と区別する。
-  if (card.summary || card.note || card.audioClips?.length || card.participantIds?.length) {
+  if (card.summary || card.note || card.audioClips?.length || card.participantIds?.length ||
+      actionManager?.items.some(item => item.cardKey === actionCardKey(card, 0) && item.meetingId === 0)) {
     const original = new Date(card.capturedAt ?? card.lastMetOn + 'T00:00:00');
     original.setSeconds(0, 0);
     items.push({ id: 0, met_at: original.toISOString(),
       event_name: '登録時の記録', summary: card.summary });
     items.sort(newestFirst);
   }
-  const meeting = items.find(item => item.id === meetingId) ?? items[0];
+  const requested = items.find(item => item.id === meetingId);
+  const missing = fromPending && meetingId !== undefined && !requested;
+  const meeting = requested ?? (missing ? undefined : items[0]);
+  const nextActions = meeting && !card.isSample && (actionManager
+    ? <ConversationActions manager={actionManager} key={'actions:' + actionCardKey(card, meeting.id) + ':' + meeting.id}
+        card={card} meetingId={meeting.id} saving={saving} setSaving={setSaving} />
+    : <Text style={styles.secondary}>アクションは一覧を読み直してから確認してください。</Text>);
   const details = <ConversationDetails key={card.id + ':' + (meeting?.id ?? 'none')}
     openMail={() => setMode('mail')} saving={saving}
     session={session} expired={expired} card={card} meeting={meeting} notes={history.detail?.notes} />;
   const conversations = <ConversationHistory items={items} selected={meeting} saving={saving}
     add={() => { setNotice(''); setMode('add'); }}
     select={id => { setMeetingId(id); setNotice(''); scroll.current?.scrollTo({ y: 0 }); }}>
+    {missing && <Text accessibilityRole="alert" style={styles.error}>元の会話を確認できませんでした。</Text>}
+    {nextActions}
     {meeting && <ConversationTags key={'tags:' + card.id + ':' + meeting.id}
       session={session} expired={expired} card={card} meeting={meeting} onSaved={reflectTags}
       saving={saving} setSaving={setSaving} cardTags={history.detail?.tags ?? []}
@@ -384,6 +395,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
               {card.shared ? <View style={styles.summary}>
                 <Text accessibilityRole="header" style={styles.sectionTitle}>共有の会話</Text>
                 {!!card.summary && <Text selectable style={styles.body}>{card.summary}</Text>}
+                {nextActions}
                 {details}
               </View> : card.serverCardId ? (
                 <ServerHistory key={card.serverCardId} id={card.serverCardId} session={session} expired={expired}

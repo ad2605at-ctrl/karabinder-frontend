@@ -1,6 +1,6 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import type { PersonLink } from './people';
-import { isConversation, newestFirst, validTag, type Conversation, type NewConversation } from './conversations';
+import { isConversation, newestFirst, parseMeeting, validTag, type Conversation, type NewConversation } from './conversations';
 import { emptyCardInfo, isCardInfo, normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 
 export type AudioClip = { uri: string; durationMillis: number };
@@ -176,6 +176,14 @@ export async function deleteCard(accountKey: string, id: string) {
       await pending.write(JSON.stringify(conversation));
       await pending.move(new File(directory, 'conversation.json'));
     }
+    // 共有する登録時のアクションだけを残し、削除した名刺に後で追加された面談分は除く。
+    const actions = new Directory(directory, 'next-actions');
+    if (actions.exists) {
+      const previous = edits(actions);
+      const items = await readActions('local-' + id, previous[0]);
+      const shared = items.filter(item => item.meetingId === 0);
+      if (items.length !== shared.length) await saveRevision(actions, previous, shared);
+    }
     removeCardFiles(directory);
   }
   for (const other of orphans) await removeDirectory(accountKey, new Directory(root(accountKey), other.id));
@@ -265,6 +273,75 @@ async function saveRevision(directory: Directory, previous: File[], data: unknow
   for (const file of previous) {
     try { file.delete(); } catch { /* 古い版が残っても最新の版を優先する。 */ }
   }
+}
+
+export type NextAction = {
+  id: number;
+  cardKey: string;
+  meetingId: number;
+  text: string;
+  due: string;
+  done: boolean;
+};
+
+function checkActions(value: unknown, key: string): asserts value is NextAction[] {
+  if (!Array.isArray(value) || value.some(item =>
+    !item || item.cardKey !== key || !Number.isSafeInteger(item.id) || item.id < 1 ||
+    !Number.isSafeInteger(item.meetingId) || item.meetingId < 0 ||
+    (key.startsWith('server-') && item.meetingId === 0) ||
+    typeof item.text !== 'string' || !item.text.trim() || item.text.length > 200 ||
+    typeof item.due !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(item.due) || !parseMeeting(item.due, '12:00') ||
+    typeof item.done !== 'boolean') || new Set(value.map(item => item.id)).size !== value.length) {
+    throw new Error('アクションの形式を確認してください。');
+  }
+}
+
+async function readActions(key: string, file?: File): Promise<NextAction[]> {
+  if (!file) return [];
+  const items = JSON.parse(await file.text());
+  checkActions(items, key);
+  return items;
+}
+
+// 端末のアクションは記録と一緒に削除・保持する。APIの会話分も端末のアカウント内だけに保存する。
+export async function loadNextActions(accountKey: string) {
+  const items: NextAction[] = [];
+  let unreadable = false;
+  for (const parent of [root(accountKey), new Directory(accountDirectory(accountKey), 'server-actions')]) {
+    if (!parent.exists) continue;
+    const local = parent.name === 'records';
+    for (const entry of parent.list()) {
+      if (!(entry instanceof Directory) || entry.name === 'drafts' || !/^[a-zA-Z0-9-]+$/.test(entry.name)) continue;
+      const directory = local ? new Directory(entry, 'next-actions') : entry;
+      try {
+        if (!directory.exists) continue;
+        const rows = await readActions(local ? 'local-' + entry.name : entry.name, edits(directory)[0]);
+        const detached = local && new File(entry, 'conversation.json').exists;
+        items.push(...(detached ? rows.filter(row => row.meetingId === 0) : rows));
+      } catch { unreadable = true; }
+    }
+  }
+  return { items, unreadable };
+}
+
+export async function saveNextActions(accountKey: string, key: string, expected: NextAction[], items: NextAction[]) {
+  if (!/^(local-[a-zA-Z0-9-]+|server-[1-9]\d*)$/.test(key) || key === 'local-drafts') {
+    throw new Error('保存先を確認してください。');
+  }
+  checkActions(items, key);
+  const local = key.startsWith('local-');
+  const parent = local ? new Directory(root(accountKey), key.slice(6)) : undefined;
+  if (parent && !parent.exists) throw new Error('記録が見つかりません。');
+  const directory = parent ? new Directory(parent, 'next-actions')
+    : new Directory(accountDirectory(accountKey), 'server-actions', key);
+  if (!directory.exists) directory.create({ intermediates: !local });
+  const previous = edits(directory);
+  const rows = await readActions(key, previous[0]);
+  const detached = parent && new File(parent, 'conversation.json').exists;
+  if (detached && items.some(row => row.meetingId !== 0)) throw new Error('会話が見つかりません。');
+  const current = detached ? rows.filter(row => row.meetingId === 0) : rows;
+  if (JSON.stringify(current) !== JSON.stringify(expected)) throw new Error('一覧を読み直してください。');
+  await saveRevision(directory, previous, items);
 }
 
 // APIだけにある名刺も扱えるよう、名刺本体には書き込まず、変更した所属だけを保存する。

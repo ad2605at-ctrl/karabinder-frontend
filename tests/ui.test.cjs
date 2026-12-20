@@ -35,6 +35,7 @@ test('registration, drafts, candidates, participant changes and deletion', async
     return record;
   }
   let links = new Map();
+  let actions = [];
   const store={
     async deleteCard(key,id) {
       assert.equal(key,'account-a');
@@ -42,6 +43,8 @@ test('registration, drafts, candidates, participant changes and deletion', async
       saved = saved.filter(record => record.id !== id);
     },
     loadPersonLinks:async()=>links,
+    loadNextActions:async()=>({items:actions,unreadable:false}),
+    saveNextActions:async(key,cardKey,previous,items)=>{actions=items;},
     savePersonLink:async(key,id,link,expected,lastCard)=>{
       assert.equal(key,'account-a');
       assert.equal(expected,links);
@@ -222,9 +225,17 @@ test('registration, drafts, candidates, participant changes and deletion', async
       assert(has('分離後の会話') && has('同名（Yの会社）、同名（Zの会社）'));
       assert.equal(scope().props.card.history.filter(item=>item.shared).length,1);
       assert.equal(scope().props.card.history[0].audioClips.length,1);
+      if (id==='Y') {
+        await press('＋ 追加');
+        await input('アクションの内容','合同会議の資料を共有');
+        await press('明日');
+        await press('アクションを保存');
+      }
+      assert(has('合同会議の資料を共有'));
       await press('戻る');
     }
-    await row('X'); assert(!has('分離後の会話'));
+    assert(has('未対応 1件'));
+    await row('X'); assert(!has('分離後の会話') && !has('合同会議の資料を共有'));
     await act(async()=>ui.unmount());
     ui=null;
   } finally {if(ui)await act(async()=>ui.unmount());}

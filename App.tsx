@@ -4,11 +4,12 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { randomUUID } from 'expo-crypto';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
+import { PendingActions, pendingActions, type ActionManager } from './src/NextActions';
 import { ExportScreen } from './src/ExportScreen';
 import { CardFilterScreen, type AppliedFilter } from './src/CardFilterScreen';
 import { emptyFilter, filterLabel, filterPeople } from './src/cardFilters';
 import { sampleCards, type ContactCard } from './src/sampleCards';
-import { deleteCard, loadPersonLinks, loadRecords, PersonLinksChanged, savePersonLink, savedMediaUri,
+import { deleteCard, loadNextActions, loadPersonLinks, loadRecords, PersonLinksChanged, saveNextActions, savePersonLink, savedMediaUri,
   updateLocalIndustry, updateLocalRecord, updateParticipants, type SavedRecord } from './src/records';
 import { normalizeIndustry, type CardInfo, type Edit } from './src/cardInfo';
 import { searchCards } from './src/cardSearch';
@@ -91,6 +92,22 @@ function AccountList({ session, signOut, expired }: {
   const [records, setRecords] = useState<SavedRecord[]>([]);
   const [serverCards, setServerCards] = useState<ContactCard[]>([]);
   const [personLinks, setPersonLinks] = useState(new Map<string, PersonLink>());
+  const [showPending, setShowPending] = useState(false);
+  const [actions, setActions] = useState<ActionManager['items']>([]);
+  const [actionError, setActionError] = useState(false);
+  const writing = useRef(false);
+  const manager: ActionManager = {
+    items: actions,
+    async save(key, items) {
+      if (writing.current) throw new Error('保存中です。');
+      writing.current = true;
+      try {
+        await saveNextActions(session.accountKey, key, actions.filter(row => row.cardKey === key),
+          items.filter(row => row.cardKey === key));
+        setActions(items);
+      } finally { writing.current = false; }
+    },
+  };
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
@@ -99,8 +116,8 @@ function AccountList({ session, signOut, expired }: {
     const current = ++generation.current;
     setLoading(true);
     setLoadError('');
-    const [local, remote, links] = await Promise.allSettled([
-      loadRecords(session.accountKey), loadAccountCards(session), loadPersonLinks(session.accountKey),
+    const [local, remote, links, tasks] = await Promise.allSettled([
+      loadRecords(session.accountKey), loadAccountCards(session), loadPersonLinks(session.accountKey), loadNextActions(session.accountKey),
     ]);
     if (current !== generation.current) return;
     if (remote.status === 'rejected' && remote.reason instanceof Unauthorized) { expired(); return; }
@@ -113,6 +130,8 @@ function AccountList({ session, signOut, expired }: {
     else errors.push('サーバーの名刺を取得できませんでした。');
     if (links.status === 'fulfilled') setPersonLinks(links.value);
     else errors.push('人物の関連付けを読み込めませんでした。');
+    if (tasks.status === 'fulfilled') setActions(tasks.value.items);
+    setActionError(tasks.status === 'rejected' || tasks.value.unreadable);
     setLoadError(errors.join(' '));
     setLoading(false);
   }, [session, expired]);
@@ -151,6 +170,7 @@ function AccountList({ session, signOut, expired }: {
     return { ...card, id: person.id, history: person.history, lastMetOn: day, dateLabel: '一致した日' };
   }) : searchCards(cards, query);
   const selectedCard = completed.find(card => card.id === selected?.id);
+  const pending = pendingActions(actions, completed);
   async function changePerson(card: ContactCard, targetId: string | null) {
     if (!selectedCard?.history?.some(item => item.id === card.id)) throw new PersonLinksChanged();
     const previousId = String(selectedCard.id);
@@ -240,11 +260,19 @@ function AccountList({ session, signOut, expired }: {
       <SafeAreaView style={styles.screen}>
         <StatusBar barStyle="dark-content" />
         <View style={styles.page}>
+          {showPending ? !selectedCard && <PendingActions rows={pending} manager={manager}
+            close={() => setShowPending(false)} open={target => setSelected(target)} /> : <>
           <View style={styles.account}>
             <Text numberOfLines={1} style={styles.accountEmail}>{session.email}</Text>
             <Pressable accessibilityRole="button" onPress={signOut} style={styles.retry}><Text>サインアウト</Text></Pressable>
           </View>
-          <Text accessibilityRole="header" style={styles.title}>名刺一覧</Text>
+          <View style={styles.titleRow}>
+            <Text accessibilityRole="header" style={styles.title}>名刺一覧</Text>
+            <Pressable accessibilityRole="button" disabled={loading || actionError} style={styles.exportButton}
+              onPress={() => { setNotice(''); setShowPending(true); }}>
+              <Text style={styles.exportLabel}>{actionError ? '未対応 —' : '未対応 ' + pending.length + '件'}</Text>
+            </Pressable>
+          </View>
           <View style={styles.searchRow}>
             <TextInput
               accessibilityLabel="氏名・会社名で検索"
@@ -273,9 +301,10 @@ function AccountList({ session, signOut, expired }: {
           </View>}
           {loading && <Text>読み込み中…</Text>}
           {notice !== '' && <Text accessibilityLiveRegion="polite">{notice}</Text>}
-          {loadError !== '' && (
+          {(loadError !== '' || actionError) && (
             <View>
-              <Text accessibilityRole="alert">{loadError}</Text>
+              {!!loadError && <Text accessibilityRole="alert">{loadError}</Text>}
+              {actionError && <Text accessibilityRole="alert">アクションを読み込めませんでした。</Text>}
               <Pressable accessibilityRole="button" disabled={loading} onPress={reloadRecords} style={styles.retry}>
                 <Text>再読み込み</Text>
               </Pressable>
@@ -320,6 +349,7 @@ function AccountList({ session, signOut, expired }: {
               <Text style={styles.registerLabel}>＋ 登録</Text>
             </Pressable>
           </View>
+          </>}
         </View>
       </SafeAreaView>
       {filterOpen && <CardFilterScreen cards={individual} session={session} expired={expired}
@@ -331,6 +361,7 @@ function AccountList({ session, signOut, expired }: {
         expired={expired} onDone={closeRegistration} />}
       {selectedCard && (
           <CardDetailScreen key={selectedCard.id} card={selectedCard} session={session}
+            actionManager={loading || actionError ? undefined : manager} fromPending={showPending}
             onUpdateParticipants={async (id, ids) => {
               const updated = await updateParticipants(session.accountKey, id, ids);
               setRecords(current => current.map(record => record.id === id
@@ -340,6 +371,12 @@ function AccountList({ session, signOut, expired }: {
               await deleteCard(session.accountKey, id);
               const result = await loadRecords(session.accountKey);
               setRecords(result.records);
+              const retained = new Map(result.records.map(record => ['local-' + record.id, record]));
+              setActions(current => current.filter(item => {
+                if (!item.cardKey.startsWith('local-')) return true;
+                const record = retained.get(item.cardKey);
+                return record ? !record.cardDeleted || item.meetingId === 0 : !!result.unreadable;
+              }));
               if (result.unreadable) setLoadError('一部の記録を読み込めませんでした。');
               setSelected(undefined);
               setNotice('名刺を削除しました');
@@ -370,11 +407,9 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     paddingHorizontal: 20,
   },
+  titleRow: { marginTop: 14, paddingBottom: 14, borderBottomWidth: 1, borderColor: '#a8b7ac',
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 },
   title: {
-    marginTop: 20,
-    paddingBottom: 16,
-    borderBottomWidth: 1,
-    borderColor: '#a8b7ac',
     fontSize: 30,
     fontWeight: '700',
     color: '#172f28',
