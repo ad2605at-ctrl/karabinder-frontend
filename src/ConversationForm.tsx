@@ -1,19 +1,23 @@
 import { useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { localDay, localTime, parseMeeting, type NewConversation } from './conversations';
-import { Unauthorized } from './session';
+import { randomUUID } from 'expo-crypto';
+import { ApiError, Unauthorized, type SharedRegistration } from './session';
+import { ParticipantPicker } from './ParticipantPicker';
+import type { Person } from './people';
 import type { ContactCard } from './sampleCards';
 
 type Props = {
   card: ContactCard;
-  save: (value: NewConversation, retry: boolean) => Promise<void>;
+  options: Person[];
+  save: (value: NewConversation, retry: boolean, shared?: SharedRegistration) => Promise<void>;
   cancel: () => void;
   expired: () => void;
   saving: boolean;
   setSaving: (busy: boolean) => void;
 };
 
-export function ConversationForm({ card, save, cancel, expired, saving, setSaving }: Props) {
+export function ConversationForm({ card, options, save, cancel, expired, saving, setSaving }: Props) {
   const [now] = useState(() => new Date());
   const [day, setDay] = useState(localDay(now).replace(/-/g, '/'));
   const [time, setTime] = useState(localTime(now));
@@ -22,6 +26,8 @@ export function ConversationForm({ card, save, cancel, expired, saving, setSavin
   const [error, setError] = useState('');
   const sending = useRef(false);
   const retry = useRef(false);
+  const [guests, setGuests] = useState<string[]>([]);
+  const attempt = useRef<{ body: string; key: string } | null>(null);
   async function submit() {
     if (sending.current) return;
     const met_at = parseMeeting(day, time);
@@ -37,11 +43,19 @@ export function ConversationForm({ card, save, cancel, expired, saving, setSavin
     setSaving(true);
     setError('');
     try {
-      await save({ met_at, event_name: event.trim() || null, summary: summary.trim() || null }, retry.current);
+      const value = { met_at, event_name: event.trim() || null, summary: summary.trim() || null };
+      if (card.serverCardId && guests.length) {
+        const ids = [card.serverCardId, ...guests.map(Number)].sort((a, b) => a - b);
+        const body = JSON.stringify({ value, ids });
+        if (attempt.current?.body !== body) attempt.current = { body, key: randomUUID() };
+        await save(value, false, { ids, key: attempt.current.key });
+      } else await save(value, retry.current);
     } catch (reason) {
       if (reason instanceof Unauthorized) expired();
-      else {
-        retry.current = true;
+      else if (guests.length && reason instanceof ApiError && reason.status === 404) {
+        setError('参加者の名刺または複数参加者のAPIが見つかりません。名刺とサーバーの更新状況を確認してください。');
+      } else {
+        retry.current = !guests.length;
         setError(card.serverCardId
           ? '保存を確認できませんでした。接続を確認して、もう一度「保存」を押してください。'
           : '端末に保存できませんでした。空き容量を確認して、もう一度「保存」を押してください。');
@@ -87,6 +101,9 @@ export function ConversationForm({ card, save, cancel, expired, saving, setSavin
         <Text style={styles.label}>会話の要約</Text>
         <TextInput accessibilityLabel="会話の要約" multiline textAlignVertical="top" style={[styles.input, styles.summary]}
           editable={!saving} value={summary} onChangeText={setSummary} placeholder="話した内容や次の予定" />
+        {!!card.serverCardId && options.length > 0 &&
+          <ParticipantPicker server people={options} primaryId={String(card.serverCardId)}
+            primaryName={card.name || '氏名未登録'} selected={guests} onChange={setGuests} disabled={saving} />}
       </ScrollView>
     </>
   );

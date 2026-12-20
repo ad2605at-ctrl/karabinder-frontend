@@ -39,6 +39,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   let tagSequence=100;
   const personLinks = new Map();
   const personCards = [], moves = [];
+  let sharedMeeting;
+  const registrations = [], participantPuts = [];
   const actionStore = new Map();
   let failActionSave = false;
   let linkFailure, linkWrites = 0;
@@ -117,7 +119,33 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       return reply(200,{...moving});
     }
     const personCard = personCards.find(card => pathname === '/cards/' + card.id);
-    if (personCard) return reply(200,{...personCard,conversations:[],notes:[]});
+    if (personCard) {
+      const history = sharedMeeting?.participant_card_ids.includes(personCard.id)
+        ? [{...sharedMeeting,card_id:personCard.id}] : [];
+      return reply(200,structuredClone({...personCard,conversations:history,notes:[]}));
+    }
+    if (pathname === '/conversations') {
+      assert.equal(options.method,'POST');
+      const body = JSON.parse(options.body);
+      registrations.push([options.headers['Idempotency-Key'],body]);
+      sharedMeeting ??= {id:812,card_id:11,tags:[],...body};
+      if (dropResponse) throw new TypeError('response lost');
+      return reply(201,structuredClone(sharedMeeting));
+    }
+    if (pathname === '/conversations/812/participants') {
+      if (!options.method) return reply(200,{conversation_id:812,card_ids:[...sharedMeeting.participant_card_ids]});
+      assert.equal(options.method,'PUT');
+      const body = JSON.parse(options.body);
+      participantPuts.push(body);
+      if (body.expected_card_ids.join() !== sharedMeeting.participant_card_ids.join()) return reply(409);
+      sharedMeeting.participant_card_ids = body.card_ids;
+      sharedMeeting.card_id = body.card_ids[0];
+      return reply(200,structuredClone(sharedMeeting));
+    }
+    if (pathname === '/conversations/812') {
+      if (options.method === 'PATCH') sharedMeeting.summary = JSON.parse(options.body).summary;
+      return reply(200,structuredClone({...sharedMeeting,transcript:'原文20'}));
+    }
     if (pathname === '/tags') return reply(200, structuredClone(conversations.flatMap(row=>row.tags)));
     const route = /^\/conversations\/(\d+)\/tags(?:\/(\d+))?$/.exec(pathname);
     if (route) {
@@ -1262,6 +1290,85 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     } finally {
       conversations[0].summary = saved;
     }
+  });
+  await t.test('shared server conversation survives retry, participant changes, conflict and removal from this card', async () => {
+    personCards.push(...[11,12,13].map(id=>({id,person_id:id+100,name:'参加者'+id,company:'会社'+id,
+      created_at:'2026-10-01T00:00:00Z'})));
+    async function open(id) {
+      const item = cards().find(c=>c.id==='person-'+(id+100));
+      const row = ui.root.findByType('FlatList').props.renderItem({item});
+      await act(async()=>row.props.onPress());
+    }
+    await restart();
+    await open(12);
+    await press('＋ 会話を追加');
+    await type('イベント名','確認20');
+    await type('会話の要約','共同相談20');
+    await press('参加者11');
+    dropResponse = true;
+    await press('保存');
+    dropResponse = false;
+    await press('保存');
+    assert.equal(registrations.length,2);
+    assert(registrations[0][0]);
+    assert.deepEqual(registrations[0],registrations[1]);
+    assert.deepEqual(registrations[0][1].participant_card_ids,[11,12]);
+    assert(hasText('参加者11　会社11') && hasText('参加者12　会社12'));
+    await press('文字起こし原文');
+    assert(hasText('原文20'));
+    await press('その他の操作');
+    await press('フォローメールの下書き');
+    await press('下書きを作成');
+    assert.deepEqual(mailRequests.at(-1).payload,{purpose:'thanks',recipient_card_id:12});
+    await press('詳細に戻る');
+    await press('編集');
+    await press('会話の要約 1　' + load('src/conversations.ts').conversationDate(sharedMeeting.met_at) + ' 確認20');
+    await type('会話の要約','共同相談20・変更済み');
+    await press('保存');
+    assert(hasText('共同相談20・変更済み'));
+    await press('参加者を変更');
+    await press('参加者13');
+    await press('キャンセル');
+    assert.equal(participantPuts.length,0);
+    await press('参加者を変更');
+    await press('参加者13');
+    await press('参加者を保存');
+    assert.deepEqual(participantPuts[0],{expected_card_ids:[11,12],card_ids:[11,12,13],keep_unassigned:false});
+    assert(hasText('参加者をサーバーに保存しました'));
+    await press('戻る');
+    await restart();
+    await open(13);
+    assert(hasText('共同相談20・変更済み'));
+    await press('参加者を変更');
+    await press('参加者11');
+    sharedMeeting.participant_card_ids=[11,13];
+    await press('参加者を保存');
+    assert(hasText('参加者が変更されました。会話を読み直して選び直してください。'));
+    await press('会話を再読み込み');
+    assert(!hasText('参加者12　会社12'));
+    await press('参加者を変更');
+    await press('参加者11');
+    await press('参加者13');
+    await press('参加者を保存');
+    assert(hasText('参加者を1人以上選んでください。'));
+    assert.equal(participantPuts.length,2);
+    await press('参加者11');
+    await press('参加者を保存');
+    assert(hasText('まだ会話がありません。'));
+    assert.deepEqual(sharedMeeting.participant_card_ids,[11]);
+    await press('戻る');
+    await open(11);
+    assert(hasText('共同相談20・変更済み'));
+    const api = load('src/session.ts');
+    const auth = {token:'test-a'};
+    await assert.rejects(api.loadTranscript(auth,12,812),/原文/);
+    await assert.rejects(api.updateServerParticipants(auth,812,[11],[11,11]),/参加者/);
+    await assert.rejects(api.updateServerParticipants(auth,812,[11],[]),/参加者/);
+    assert.equal(participantPuts.length,3);
+    assert.equal(registrations.length,2);
+    sharedMeeting=undefined;
+    personCards.length=0;
+    await restart();
   });
   await t.test('export a local card without network and retain the original on cancel', async () => {
     await press('CSV出力');

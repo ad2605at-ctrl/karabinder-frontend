@@ -2,7 +2,7 @@ import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import type { ContactCard } from './sampleCards';
 import type { ConversationHit } from './cardSearch';
-import { isConversation, isTagList, localDay, newestFirst, validTag, type Conversation, type ConversationTag, type NewConversation } from './conversations';
+import { includesCard, isCardIdList, isConversation, isTagList, localDay, newestFirst, validTag, type Conversation, type ConversationTag, type NewConversation } from './conversations';
 import { contactFields, isPendingName, normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 
 export type Session = {
@@ -100,11 +100,11 @@ export type MailPurpose = 'thanks' | 'meeting' | 'material';
 export type MailDraft = { subject: string; body: string };
 
 export async function generateMail(session: Session, conversationId: number,
-  purpose: MailPurpose, signal: AbortSignal): Promise<MailDraft> {
+  purpose: MailPurpose, signal: AbortSignal, recipientCardId?: number): Promise<MailDraft> {
   // CPUでの生成は数分かかるため、このリクエストだけサーバーの既定上限（600秒）より長く待つ。
   const result = await request('/conversations/' + conversationId + '/draft-message', {
     method: 'POST', headers: { ...bearer(session.token), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ purpose }), signal,
+    body: JSON.stringify({ purpose, recipient_card_id: recipientCardId }), signal,
   }, 630000);
   if (typeof result?.subject !== 'string' || !result.subject.trim() || /[\r\n]/.test(result.subject) ||
       typeof result.body !== 'string' || !result.body.trim()) {
@@ -179,7 +179,7 @@ function cardTags(tags: unknown): string[] {
 
 export async function loadMeetingDates(session: Session, cardId: number, signal?: AbortSignal) {
   const items: unknown = await request('/cards/' + cardId + '/conversations', { headers: bearer(session.token), signal });
-  if (!Array.isArray(items) || !items.every(item => isConversation(item) && item.card_id === cardId)) {
+  if (!Array.isArray(items) || !items.every(item => isConversation(item) && includesCard(item, cardId))) {
     throw new Error('会話履歴を確認できませんでした。');
   }
   return items.map(({ id, met_at, tags }: Conversation) => ({ id, met_at, tags }));
@@ -222,7 +222,7 @@ export async function searchConversations(session: Session, query: string, signa
 export async function loadCardHistory(session: Session, id: number, signal?: AbortSignal): Promise<CardHistory> {
   const detail = await request('/cards/' + id, { headers: bearer(session.token), signal });
   if (detail.id !== id || !Array.isArray(detail.conversations) ||
-      !detail.conversations.every((item: unknown) => isConversation(item) && item.card_id === id) ||
+      !detail.conversations.every((item: unknown) => isConversation(item) && includesCard(item, id)) ||
       !Array.isArray(detail.notes)) {
     throw new Error('名刺の履歴を読み取れませんでした。');
   }
@@ -292,23 +292,64 @@ export async function saveServerTags(session: Session, cardId: number, meetingId
 
 export async function loadTranscript(session: Session, cardId: number, id: number, signal: AbortSignal) {
   const detail = await request('/conversations/' + id, { headers: bearer(session.token), signal });
-  if (detail.id !== id || detail.card_id !== cardId ||
+  if (detail.id !== id || !includesCard(detail, cardId) ||
       (detail.transcript !== null && typeof detail.transcript !== 'string')) {
     throw new Error('会話の原文を確認できませんでした。');
   }
   return detail.transcript as string | null;
 }
 
+export async function readParticipants(session: Session, id: number, signal?: AbortSignal): Promise<number[]> {
+  const result = await request('/conversations/' + id + '/participants', { headers: bearer(session.token), signal });
+  if (result?.conversation_id !== id || !isCardIdList(result.card_ids)) {
+    throw new Error('参加者を取得できませんでした。');
+  }
+  return result.card_ids;
+}
+
+function checkParticipants(result: unknown, ids: number[]) {
+  if (!isConversation(result)) throw new Error('会話の保存を確認できませんでした。');
+  const saved = result.participant_card_ids;
+  if (!saved || saved.length !== ids.length || !ids.every(id => saved.includes(id))) {
+    throw new Error('保存された参加者を確認できませんでした。');
+  }
+  return { ...result, participant_card_ids: saved };
+}
+
+export async function updateServerParticipants(session: Session, id: number, before: number[], ids: number[]) {
+  if (!isCardIdList(before) || !isCardIdList(ids) || !ids.length) throw new Error('参加者を確認してください。');
+  const result = await request('/conversations/' + id + '/participants', {
+    method: 'PUT', headers: { ...bearer(session.token), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_card_ids: before, card_ids: ids, keep_unassigned: false }),
+  });
+  if (result?.id !== id) throw new Error('会話IDが一致しません。');
+  return checkParticipants(result, ids);
+}
+
+export type SharedRegistration = { ids: number[]; key: string };
+
 export async function addServerConversation(
   session: Session, cardId: number, before: CardHistory, value: NewConversation, retry: boolean,
+  shared?: SharedRegistration,
 ) {
   const path = '/cards/' + cardId + '/conversations';
   const headers = bearer(session.token);
   let items = before.conversations;
-  // POSTの応答だけが届かなかった場合、再試行前に新しく増えた会話を照合する。
+  if (shared) {
+    // 参加者を含めて1件を作成する。応答が途切れても同じ登録キーで再試行する。
+    if (!isCardIdList(shared.ids) || !shared.ids.includes(cardId)) throw new Error('追加先を確認してください。');
+    const result = await request('/conversations', {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', 'Idempotency-Key': shared.key },
+      body: JSON.stringify({ ...value, participant_card_ids: shared.ids }),
+    });
+    const added = checkParticipants(result, shared.ids);
+    return { conversations: [added, ...items.filter(item => item.id !== added.id)].sort(newestFirst),
+      selectedId: added.id, sharedMeeting: added };
+  }
+  // 従来の単独登録は応答だけが届かなかった場合、再試行前に新しく増えた会話を照合する。
   if (retry) {
     const latest = await request(path, { headers });
-    if (!Array.isArray(latest) || !latest.every(item => isConversation(item) && item.card_id === cardId)) {
+    if (!Array.isArray(latest) || !latest.every(item => isConversation(item) && includesCard(item, cardId))) {
       throw new Error('会話履歴を確認できませんでした。');
     }
     items = latest.sort(newestFirst);
@@ -320,7 +361,7 @@ export async function addServerConversation(
   const result = await request(path, {
     method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(value),
   });
-  if (result.card_id !== cardId || !isConversation(result) || items.some(item => item.id === result.id)) {
+  if (!isConversation(result) || !includesCard(result, cardId) || items.some(item => item.id === result.id)) {
     throw new Error('会話の登録を確認できませんでした。');
   }
   return { conversations: [result, ...items].sort(newestFirst), selectedId: result.id };
@@ -363,7 +404,7 @@ export async function saveServerEdit(session: Session, cardId: number, before: C
     if (target.summary !== old.summary) throw new EditConflict();
     // 原文・録音・日時には触れない。
     const saved = await patch('/conversations/' + id, { summary });
-    if (saved.id !== id || saved.card_id !== cardId || saved.summary !== summary) {
+    if (saved.id !== id || !includesCard(saved, cardId) || saved.summary !== summary) {
       throw new Error('要約の保存を確認できませんでした。');
     }
     target.summary = summary;
