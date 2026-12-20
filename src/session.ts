@@ -2,7 +2,7 @@ import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import type { ContactCard } from './sampleCards';
 import type { ConversationHit } from './cardSearch';
-import { isConversation, localDay, newestFirst, validTag, type Conversation, type NewConversation } from './conversations';
+import { isConversation, isTagList, localDay, newestFirst, validTag, type Conversation, type ConversationTag, type NewConversation } from './conversations';
 import { contactFields, isPendingName, normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 
 export type Session = {
@@ -48,6 +48,7 @@ export async function request(path: string, options: RequestInit,
     const response = await fetch(url, { ...options, signal: controller.signal });
     if (response.status === 401) throw new Unauthorized();
     if (!response.ok) throw new ApiError(response.status);
+    if (response.status === 204) return;
     return await response.json();
   } catch (error) {
     if (error instanceof TypeError || controller.signal.aborted) {
@@ -145,12 +146,12 @@ function cardTags(tags: unknown): string[] {
     typeof tag?.name === 'string' && validTag(tag.name) ? [tag.name] : []) : [];
 }
 
-export async function loadMeetingDates(session: Session, cardId: number, signal: AbortSignal) {
+export async function loadMeetingDates(session: Session, cardId: number, signal?: AbortSignal) {
   const items: unknown = await request('/cards/' + cardId + '/conversations', { headers: bearer(session.token), signal });
   if (!Array.isArray(items) || !items.every(item => isConversation(item) && item.card_id === cardId)) {
     throw new Error('会話履歴を確認できませんでした。');
   }
-  return items.map(({ id, met_at }: Conversation) => ({ id, met_at }));
+  return items.map(({ id, met_at, tags }: Conversation) => ({ id, met_at, tags }));
 }
 
 export async function searchConversations(session: Session, query: string, signal: AbortSignal, needDates: boolean) {
@@ -208,6 +209,54 @@ export async function attachCardTag(session: Session, cardId: number, name: stri
   if (result.name !== name || !Number.isSafeInteger(result.id) || result.id <= 0) {
     throw new Error('名刺への追加を確認できませんでした。');
   }
+}
+
+export async function loadTagNames(session: Session, signal: AbortSignal) {
+  const tags: unknown = await request('/tags', { headers: bearer(session.token), signal });
+  if (!isTagList(tags)) throw new Error('タグ一覧を確認できませんでした。');
+  return tags.map(tag => tag.name);
+}
+
+export async function readServerTags(session: Session, cardId: number, meetingId: number) {
+  const meetings = await loadMeetingDates(session, cardId);
+  const tags = meetings.find(item => item.id === meetingId)?.tags;
+  if (!tags) throw new Error('会話のタグを確認できませんでした。');
+  return tags;
+}
+
+// APIは1タグずつ更新する。応答が途切れたときも、再取得して未反映の変更だけ送る。
+export async function saveServerTags(session: Session, cardId: number, meetingId: number,
+  original: ConversationTag[], selected: string[], attempted: Set<string>) {
+  if (!selected.every(validTag) || !meetingId) throw new Error('会話とタグを確認してください。');
+  const path = '/conversations/' + meetingId + '/tags';
+  const headers = bearer(session.token);
+  const current = await readServerTags(session, cardId, meetingId);
+  const existing = new Set(current.map(tag => tag.name));
+  const wanted = new Set(selected);
+  // 他端末で解除・改名されたタグを古い選択状態のまま復活させない。
+  if (original.some(old => wanted.has(old.name) && !existing.has(old.name))) throw new EditConflict();
+  // 他端末の追加分は保持する。前回の送信中に選択を変えた場合は、反映済みの追加分も解除できる。
+  const remove = current.filter(tag => !wanted.has(tag.name) &&
+    (original.some(old => old.id === tag.id && old.name === tag.name) || attempted.has(tag.name)));
+  const add = selected.filter(name => !existing.has(name));
+  for (const name of add) {
+    attempted.add(name);
+    const tag = await request(path, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }) });
+    if (tag?.name !== name || !Number.isSafeInteger(tag.id) || tag.id < 1) throw new Error('タグの追加を確認できませんでした。');
+  }
+  for (const { id } of remove) {
+    try {
+      await request(path + '/' + id, { method: 'DELETE', headers });
+    } catch (error) {
+      // 他端末で解除済みの場合もあるため、404は最後の再取得で判定する。
+      if (!(error instanceof ApiError && error.status === 404)) throw error;
+    }
+  }
+  const saved = add.length || remove.length ? await readServerTags(session, cardId, meetingId) : current;
+  if (selected.some(name => !saved.some(tag => tag.name === name)) ||
+      remove.some(old => saved.some(tag => tag.id === old.id))) throw new Error('タグの保存を確認できませんでした。');
+  return saved;
 }
 
 export async function loadTranscript(session: Session, cardId: number, id: number, signal: AbortSignal) {

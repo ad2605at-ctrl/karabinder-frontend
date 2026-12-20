@@ -5,7 +5,7 @@ import type { ContactCard } from './sampleCards';
 export type CardFilter = { industry: string; tag: string; from: string; to: string };
 export const emptyFilter: CardFilter = { industry: '', tag: '', from: '', to: '' };
 export type TagIndex = Map<string, Map<number, string[]>>;
-export type MeetingDates = Map<number, Pick<Conversation, 'id' | 'met_at'>[]>;
+export type MeetingDates = Map<number, Pick<Conversation, 'id' | 'met_at' | 'tags'>[]>;
 export type CardMatch = { card: ContactCard; day: string; meetingId?: number; hit?: ConversationHit };
 export type AppliedFilter = { filter: CardFilter; index: TagIndex; history: MeetingDates };
 
@@ -46,12 +46,12 @@ function commonTag(card: ContactCard, tag: string) {
   return !tag || card.tags?.includes(tag);
 }
 
-// 一覧の最終会話日だけでは判断できない名刺だけ、履歴のIDと日付を確認する。
+// 一覧には名刺共通タグだけがある。会話タグや過去の日付の照合は履歴を使う。
 export function needsMeetings(card: ContactCard, filter: CardFilter, index: TagIndex) {
   if (!card.serverCardId || (filter.industry && filter.industry !== card.industry)) return false;
   if (!commonTag(card, filter.tag)) {
     const saved = index.get('server-' + card.serverCardId);
-    return !!saved && [...saved.values()].some(tags => tags.includes(filter.tag));
+    return !!card.lastConversationAt || !!saved && [...saved.values()].some(tags => tags.includes(filter.tag));
   }
   if (!filter.to || !card.lastConversationAt) return false;
   const last = localDay(new Date(card.lastConversationAt));
@@ -71,14 +71,16 @@ function matchCard(card: ContactCard, filter: CardFilter, index: TagIndex, histo
     if (inRange(day, filter)) matches.push({ card, day, meetingId, hit });
   };
   const tags = server ? index.get('server-' + server) : local;
+  const tagged = (item: Pick<Conversation, 'id' | 'tags'>) =>
+    tags?.get(item.id)?.includes(filter.tag) || item.tags?.some(tag => tag.name === filter.tag);
   if (server && hit && hit.meetingId !== 0) {
-    if (common || tags?.get(hit.meetingId)?.includes(filter.tag)) {
+    if (common || dates?.some(item => item.id === hit.meetingId && tagged(item))) {
       if (hit.day || (!filter.from && !filter.to)) add(hit.day ?? card.lastMetOn, hit.meetingId);
     }
     return matches[0];
   }
   for (const item of dates ?? []) {
-    if (common || tags?.get(item.id)?.includes(filter.tag)) add(localDay(new Date(item.met_at)), item.id);
+    if (common || tagged(item)) add(localDay(new Date(item.met_at)), item.id);
   }
   if (!dates && common && card.lastConversationAt) add(localDay(new Date(card.lastConversationAt)));
   if (original(card)) {

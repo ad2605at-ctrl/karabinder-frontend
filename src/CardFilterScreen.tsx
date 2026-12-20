@@ -5,7 +5,7 @@ import { emptyFilter, filterChoices, filterDay, filterLabel, needsMeetings,
   type AppliedFilter, type CardFilter, type MeetingDates, type TagIndex } from './cardFilters';
 import { localDay, normalizeTag } from './conversations';
 import { loadTagIndex } from './records';
-import { loadMeetingDates, Unauthorized, type Session } from './session';
+import { loadMeetingDates, loadTagNames, Unauthorized, type Session } from './session';
 import type { ContactCard } from './sampleCards';
 
 export function CardFilterScreen({ session, cards, initial, apply, cancel, expired }: {
@@ -14,6 +14,8 @@ export function CardFilterScreen({ session, cards, initial, apply, cancel, expir
 }) {
   const [draft, setDraft] = useState(initial);
   const [index, setIndex] = useState<TagIndex>();
+  const [serverNames, setServerNames] = useState<string[]>([]);
+  const [namesUnavailable, setNamesUnavailable] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -29,7 +31,21 @@ export function CardFilterScreen({ session, cards, initial, apply, cancel, expir
     return () => { active = false; pending.current?.abort(); };
   }, [session.accountKey, attempt]);
 
-  const { industries, tags } = filterChoices(cards, index ?? new Map());
+  const hasServerMeetings = cards.some(card => card.serverCardId && card.lastConversationAt);
+  useEffect(() => {
+    if (!hasServerMeetings) return;
+    const controller = new AbortController();
+    loadTagNames(session, controller.signal).then(names => {
+      if (!controller.signal.aborted) setServerNames(names);
+    }).catch(reason => {
+      if (controller.signal.aborted) return;
+      if (reason instanceof Unauthorized) expired();
+      else setNamesUnavailable(true);
+    });
+    return () => controller.abort();
+  }, [session, expired, hasServerMeetings]);
+  const { industries, tags: localNames } = filterChoices(cards, index ?? new Map());
+  const tags = [...new Set([...localNames, ...serverNames])].sort();
   function change(values: Partial<CardFilter>) {
     if (index) setError('');
     setDraft(previous => ({ ...previous, ...values }));
@@ -116,6 +132,7 @@ export function CardFilterScreen({ session, cards, initial, apply, cancel, expir
               onChangeText={industry => change({ industry })} clearButtonMode="while-editing" />
             <Text style={styles.heading}>課題タグ</Text>
             {!index && !error && <Text style={styles.hint}>タグを読み込み中…</Text>}
+            {namesUnavailable && <Text style={styles.hint}>サーバーのタグ候補を取得できませんでした。タグ名を直接入力できます。</Text>}
             <View style={styles.wrap}>
               {tags.map(tag => chip(tag, normalizeTag(draft.tag) === tag, () =>
                 change({ tag: normalizeTag(draft.tag) === tag ? '' : tag })))}

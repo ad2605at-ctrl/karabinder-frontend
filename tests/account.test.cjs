@@ -25,9 +25,9 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   let industry = '製造';
   const server = {id: 4, name: '過去の氏名', company: '以前の会社', phone:'03-0000-0000', created_at: '2026-11-01T08:00:00Z'};
   const conversations = [
-    {id: 21, card_id: 4, met_at: '2026-11-01T08:00:00Z', event_name: '展示会', summary: '初回の要約',
+    {id: 21, card_id: 4, tags:[], met_at: '2026-11-01T08:00:00Z', event_name: '展示会', summary: '初回の要約',
       audio_url:'/conversations/21/audio', pain_points:['二重入力', '二重入力', '在庫不足']},
-    {id: 22, card_id: 4, met_at: '2026-10-10T08:00:00Z', summary: '他の要約'},
+    {id: 22, card_id: 4, tags:[], met_at: '2026-10-10T08:00:00Z', summary: '他の要約'},
   ];
   const notes = [{id:31, card_id:4, body:'初回のメモ'}, {id:32, card_id:4, body:'別のメモ'}];
   const linked = {id:2, name:'確定済み', created_at:'2026-12-10T09:00:00Z'};
@@ -35,6 +35,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   let conversationPosts = 0;
   const edits = [];
   const conversationTags = new Map();
+  const tagWrites = [];
+  let tagSequence=100;
   const personLinks = new Map();
   const actionStore = new Map();
   let failActionSave = false;
@@ -99,6 +101,28 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     const header = options.headers.Authorization;
     assert(['Bearer test-a', 'Bearer test-b'].includes(header));
     const who = header.slice(-1);
+    if (pathname === '/tags') return reply(200, structuredClone(conversations.flatMap(row=>row.tags)));
+    const route = /^\/conversations\/(\d+)\/tags(?:\/(\d+))?$/.exec(pathname);
+    if (route) {
+      assert.equal(who,'a');
+      const row=conversations.find(item=>item.id===Number(route[1]));
+      tagWrites.push([options.method,pathname]);
+      if (options.method==='POST') {
+        const {name}=JSON.parse(options.body);
+        const known=row.tags.find(tag=>tag.name===name);
+        if (known) return reply(200, known);
+        const tag={id:++tagSequence,name};
+        row.tags.push(tag);
+        if (dropResponse) throw new TypeError('response lost');
+        return reply(201,tag);
+      }
+      assert.equal(options.method,'DELETE');
+      const position=row.tags.findIndex(tag=>tag.id===Number(route[2]));
+      if (position<0) return reply(404);
+      row.tags.splice(position,1);
+      if (dropResponse) throw new TypeError('response lost');
+      return new Response(null,{status:204});
+    }
     if (pathname === '/search') {
       assert.equal(who, 'a');
       assert.equal(searchParams.get('limit'), '50');
@@ -169,7 +193,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (options.method !== 'POST') return reply(200, structuredClone(conversations));
       const body = JSON.parse(options.body);
       assert.deepEqual(Object.keys(body).sort(), ['event_name','met_at','summary']);
-      const added = {id:100 + ++conversationPosts, card_id:4, ...body};
+      const added = {id:100 + ++conversationPosts, card_id:4, tags:[], ...body};
       conversations.unshift(added);
       if (dropResponse) throw new TypeError('connection lost');
       return reply(201, structuredClone(added));
@@ -634,6 +658,29 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     assert(!hasText('絞込解除'));
     conversationTags.clear();
   });
+  await t.test('server tags appear in filters without local data and open the tagged meeting only',async()=>{
+    conversations[1].tags=[{id:93,name:'工場の課題'}];
+    await press('絞込');
+    await press('工場の課題');
+    await type('開始日','20261101');
+    await press('適用する');
+    assert.equal(cards().length,0);
+    await press('絞込');
+    await press('日付をクリア');
+    await press('適用する');
+    assert.equal(cards().length,1);
+    const row=ui.root.findByType('FlatList').props.renderItem({item:cards()[0],index:0});
+    await act(async()=>row.props.onPress());
+    assert(hasText('他の要約') && hasText('工場の課題'));
+    await press('タグを編集');
+    await press('工場の課題');
+    await press('タグを保存');
+    assert.deepEqual(tagWrites.pop(),['DELETE','/conversations/22/tags/93']);
+    assert.equal(conversations[1].tags.length,0);
+    await press('戻る');
+    assert.equal(cards().length,0);
+    await press('絞込解除');
+  });
   assert(![...secure.values()].join('').includes(password));
   await t.test('saving a linked draft reveals it above same-day cards and opens the correct draft', async () => {
     const search = () => ui.root.findByProps({accessibilityLabel: '氏名・会社名・会話で検索'}).props;
@@ -810,12 +857,20 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   });
   await t.test('per-meeting tags stay separate from card tags and survive a lost POST response', async () => {
     assert(!hasText('VIP'));
+    assert(hasText('保存先　サーバー（この会話のみ）'));
     await press('タグを編集');
     assert(hasText('名刺の候補') && hasText('二重入力'));
     await press('二重入力');
     await press('在庫不足');
     await press('在庫不足');
+    dropResponse=true;
     await press('タグを保存');
+    assert(hasText('最新のタグを読み直す'));
+    dropResponse=false;
+    await press('タグを保存');
+    assert.deepEqual(tagWrites.splice(0),[['POST','/conversations/21/tags']]);
+    assert.equal(conversations[0].tags[0].name,'二重入力');
+    assert(hasText('この会話の課題タグをサーバーに保存しました。'));
     assert(hasText('二重入力') && !hasText('在庫不足'));
     assert.equal(cardTags.length,1);
     await press('他の要約');
@@ -831,7 +886,13 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     assert.equal(cardTags.length,2);
     await press('タグを編集');
     await press('二重入力');
+    dropResponse=true;
     await press('タグを保存');
+    assert(hasText('最新のタグを読み直す'));
+    dropResponse=false;
+    await press('タグを保存');
+    assert.deepEqual(tagWrites.splice(0),[['DELETE','/conversations/21/tags/101']]);
+    assert.equal(conversations[0].tags.length,0);
     assert(!hasText('二重入力'));
     assert.equal(cardTags.length,2);
     await press('他の要約');
@@ -839,6 +900,39 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     assert(hasText('二重入力'));
     assert(!hasText('在庫不足'));
     await press('編集をやめる');
+    await press('展示会');
+  });
+  await t.test('legacy choices migrate only on confirmation, and preserve concurrent additions',async()=>{
+    const key=scopeReads.at(-1)+'/server-4/22';
+    conversationTags.set(key,['移行する','移行しない']);
+    await press('他の要約');
+    assert(hasText('（端末のみ）'));
+    await press('タグを編集');
+    await press('移行しない');
+    assert.equal(tagWrites.length,0);
+    conversations[1].tags.push({id:95,name:'他端末の選択'});
+    offline=true;
+    await press('タグを保存');
+    assert.equal(conversationTags.get(key).length,2);
+    offline=false;
+    await press('タグを保存');
+    assert.equal(conversationTags.get(key).length,0);
+    assert.deepEqual(conversations[1].tags.map(tag=>tag.name),['他端末の選択','移行する']);
+    assert.deepEqual(tagWrites.splice(0),[['POST','/conversations/22/tags']]);
+    await press('展示会');
+    await press('他の要約');
+    assert(hasText('他端末の選択') && hasText('移行する') && !hasText('移行しない'));
+    await press('展示会');
+  });
+  await t.test('a change from another device cannot silently restore a removed tag',async()=>{
+    await press('他の要約');
+    await press('タグを編集');
+    conversations[1].tags=[];
+    await press('タグを保存');
+    assert(hasText('ほかの端末でタグが変更されました。「最新のタグを読み直す」で確認してください。'));
+    assert.equal(tagWrites.length,0);
+    await press('最新のタグを読み直す');
+    assert(!hasText('他端末の選択') && !hasText('移行する'));
     await press('展示会');
   });
   await t.test('transcript is lazy, checks the card and ignores responses after switching', async () => {

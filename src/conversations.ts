@@ -1,6 +1,9 @@
+export type ConversationTag = { id: number; name: string };
+
 export type Conversation = {
   id: number;
   card_id?: number;
+  tags?: ConversationTag[];
   audio_url?: string | null;
   pain_points?: string[];
   met_at: string;
@@ -21,6 +24,13 @@ export function normalizeTag(name: string) {
 
 export function validTag(name: string) {
   return !!name && name === normalizeTag(name) && [...name].length <= 50 && !/[\r\n\0]/.test(name);
+}
+
+export function isTagList(value: unknown): value is ConversationTag[] {
+  return Array.isArray(value) && value.every(tag =>
+    Number.isSafeInteger(tag?.id) && tag.id > 0 && typeof tag.name === 'string' && validTag(tag.name)) &&
+    new Set(value.map(tag => tag.id)).size === value.length &&
+    new Set(value.map(tag => tag.name)).size === value.length;
 }
 
 export function tagSuggestions(meeting: Conversation, originalNote?: string) {
@@ -67,6 +77,7 @@ export function isConversation(value: unknown): value is Conversation {
   if (!value || typeof value !== 'object') return false;
   const item = value as Conversation;
   return Number.isSafeInteger(item.id) && item.id > 0 &&
+    (item.tags === undefined || isTagList(item.tags)) &&
     (item.pain_points === undefined || (Array.isArray(item.pain_points) &&
       item.pain_points.every(point => typeof point === 'string'))) &&
     typeof item.met_at === 'string' && Number.isFinite(Date.parse(item.met_at)) &&
