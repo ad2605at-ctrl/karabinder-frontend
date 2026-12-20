@@ -527,10 +527,11 @@ test('explicit same-person selection preserves histories and keeps namesakes sep
   await store.saveRecord('first',date,photo,clips,'初回',info,10);
   await store.saveRecord('namesake',date,null,[],'別人',{...info,company:'会社B',email:'b@example.com'});
   const next = {...info,company:'新会社',name:'田中 太郎',email:'new@example.com'};
-  await store.saveDraft('second',date,photo,[],'再会',next,11,true,'first');
+  await store.saveDraft('second',date,photo,[],'再会',next,11,true,'first',[],201);
   const draft = (await load().loadRecords()).records.find(r=>r.id==='second');
   assert.equal(draft.personId,'first');
   assert.equal(draft.serverCardId,11);
+  assert.equal(draft.reservedPersonId,201);
   await store.saveRecord('second',new Date(date.getTime()+1000),photo,[],'再会',next,11,draft.personId);
   const records = (await load().loadRecords()).records;
   const people = collectPeople(records.map(record => ({...record,...record.cardInfo})));

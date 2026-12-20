@@ -53,8 +53,8 @@ async function setup(t, responses, draft, people = []) {
     }) },
     './records': {
       savedMediaUri: () => 'file:///card.jpg',
-      saveDraft: async (key, id, date, photo, audio, note, cardInfo, serverCardId, photoUploaded, personId, participantIds) => {
-        const record = { id, capturedAt: date.toISOString(), photo, audio, note, cardInfo, serverCardId, photoUploaded, personId, participantIds };
+      saveDraft: async (key, id, date, photo, audio, note, cardInfo, serverCardId, photoUploaded, personId, participantIds, reservedPersonId) => {
+        const record = { id, capturedAt: date.toISOString(), photo, audio, note, cardInfo, serverCardId, photoUploaded, personId, participantIds, reservedPersonId };
         snapshots.push(record);
         return record;
       },
@@ -107,6 +107,39 @@ async function setup(t, responses, draft, people = []) {
 const people = [{id: 'server-7', cards: [
   {id: 'server-7', name: '見本 太郎', company: '旧会社', email: 'a@example.com', lastMetOn: '2026-11-30'},
 ]}];
+
+test('server OCR links only on confirmation, checks the draft owner and tolerates a lost reply', async t => {
+  const group = [{id:'person-101',cards:[{...people[0].cards[0], serverCardId:7, serverPersonId:101}]}];
+  const first = await setup(t, [[], {id:8,person_id:201}, {}, {status:'done',draft:{name:'見本太郎'}}], undefined, group);
+  await first.press('写真から読み取る');
+  await first.press('この人物に追加');
+  await first.press('下書き保存して戻る');
+  assert(!first.calls.some(call => call.method === 'PATCH'));
+  const draft = first.saved[0];
+  assert.equal(draft.reservedPersonId, 201);
+  const stale = await setup(t, [{id:8,person_id:999}, {id:8,person_id:999}], draft, group);
+  await stale.press('完了');
+  assert.equal(stale.calls.length,1);
+  assert.equal(stale.saved.length,0);
+  await stale.press('現在の所属を使う');
+  await stale.press('完了');
+  assert.equal(stale.saved.length,1);
+  assert(!stale.calls.some(call=>call.path.endsWith('/person')));
+  const next = await setup(t, [{id:8,person_id:201}, {id:101,cards:[{id:7,person_id:101}]},
+    503, {id:8,person_id:101}], draft, group);
+  await next.press('完了');
+  assert.deepEqual(next.calls.map(call=>call.path), ['/cards/8','/people/101','/cards/8/person']);
+  assert.deepEqual(JSON.parse(next.calls[2].body), {expected_person_id:201, person_id:101});
+  assert.equal(next.saved.length,0);
+  await next.press('完了');
+  assert.equal(next.calls.length,4);
+  assert.equal(next.saved[0].at(-2),undefined);
+  const separate = await setup(t, [{id:8,person_id:201}], draft, group);
+  await separate.press('別人として登録');
+  await separate.press('完了');
+  assert.deepEqual(separate.calls.map(call=>call.path), ['/cards/8']);
+  assert.equal(separate.saved[0].at(-2),undefined);
+});
 
 test('matching OCR requires a decision, resumes the choice and patches only the new card', async t => {
   const first = await setup(t, [[], {id: 8}, {}, {status: 'done', draft: {name: '見本太郎'}}], undefined, people);

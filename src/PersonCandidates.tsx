@@ -1,8 +1,8 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import type { Candidate } from './people';
+import { serverTarget, type Candidate } from './people';
 
-export function PersonCandidates({ candidates, selectedId, newId, onSelect, disabled }: {
-  candidates: Candidate[]; selectedId?: string; newId: string;
+export function PersonCandidates({ candidates, selectedId, newId, onSelect, disabled, serverCard }: {
+  candidates: Candidate[]; selectedId?: string; newId: string; serverCard: boolean;
   onSelect: (id: string) => void; disabled: boolean;
 }) {
   const missing = selectedId && selectedId !== newId &&
@@ -12,7 +12,7 @@ export function PersonCandidates({ candidates, selectedId, newId, onSelect, disa
     <View style={styles.section}>
       <Text accessibilityRole="header" style={styles.heading}>同じ人物の候補</Text>
       {missing && <Text accessibilityRole="alert">前回選んだ追加先を確認できません。下書きに戻すか、登録先を選び直してください。</Text>}
-      <Text>この端末で名刺と会話をまとめる相手を選んでください。</Text>
+      <Text>名刺と会話をまとめる相手を選んでください。「完了」で反映します。</Text>
       {candidates.map(({ person, matched }) => {
         const current = person.cards[0];
         const checked = selectedId === person.id;
@@ -23,6 +23,7 @@ export function PersonCandidates({ candidates, selectedId, newId, onSelect, disa
             {!!current.phone && <Text>{current.phone}</Text>}
             {matched !== current && <Text>過去の名刺と一致　{[matched.name, matched.company, matched.email].filter(Boolean).join('　')}</Text>}
             <Text>名刺 {person.cards.length}件　{current.lastMetOn.replace(/-/g, '/')}</Text>
+            <Text>{serverCard && serverTarget(person) ? '保存先　サーバー' : '保存先　この端末'}</Text>
             <Pressable accessibilityRole="radio" accessibilityState={{ checked }}
               disabled={disabled} onPress={() => onSelect(person.id)} style={styles.button}>
               <Text>{checked ? '追加先に選択済み' : 'この人物に追加'}</Text>

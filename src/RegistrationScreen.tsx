@@ -8,11 +8,11 @@ import { useConversationRecording } from './useConversationRecording';
 import { saveDraft, saveRecord, savedMediaUri, type AudioClip, type SavedRecord } from './records';
 import { emptyCardInfo, normalizeIndustry, type CardReader } from './cardInfo';
 import { confirmCard, readOcr, reserveCard, uploadPhoto } from './cardOcr';
-import { Unauthorized, type Session } from './session';
+import { ApiError, moveServerCard, Unauthorized, type Session } from './session';
 import { CardInfoEditor } from './CardInfoEditor';
 import { PersonCandidates } from './PersonCandidates';
 import { ParticipantPicker } from './ParticipantPicker';
-import { findCandidates, type Person } from './people';
+import { findCandidates, serverTarget, type Person } from './people';
 
 function formatDuration(milliseconds: number) {
   const seconds = Math.floor(milliseconds / 1000);
@@ -20,7 +20,7 @@ function formatDuration(milliseconds: number) {
 }
 
 export function RegistrationScreen({ onDone, draft, session, expired, people = [] }: {
-  onDone: (record?: SavedRecord) => void; draft?: SavedRecord; session: Session; expired: () => void;
+  onDone: (record?: SavedRecord, serverPersonId?: number) => void; draft?: SavedRecord; session: Session; expired: () => void;
   people?: Person[];
 }) {
   const { accountKey } = session;
@@ -31,6 +31,7 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
   const initialPhoto = draft?.photo ? savedMediaUri(accountKey, draft, draft.photo) : null;
   const camera = useCardCamera(initialPhoto);
   const serverId = useRef(draft?.serverCardId);
+  const reservedPersonId = useRef(draft?.reservedPersonId);
   const uploaded = useRef(draft?.photoUploaded ? initialPhoto : null);
   const [unsentPhoto, setUnsentPhoto] = useState<string | null>(null);
   const [saveError, setSaveError] = useState('');
@@ -45,6 +46,8 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
   const [reading, setReading] = useState(false);
   // 自分の記録IDは明示的に別人を選んだ状態。未選択と区別して下書きに保存する。
   const [personId, setPersonId] = useState(draft?.personId);
+  const [ownerChanged, setOwnerChanged] = useState(false);
+  const [keepOwner, setKeepOwner] = useState(false);
   const participantIds = selected.filter(id => id !== personId);
   const candidates = findCandidates(cardInfo, people);
   const newId = registration.current.id;
@@ -66,6 +69,8 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
     const { id, date } = registration.current!;
     setSaveError('');
     const cardId = serverId.current;
+    let confirmedPersonId: number | undefined;
+    let localPersonId = personId;
     if (action === 'done' && cardId) {
       if (!cardInfo.name.trim()) {
         setSaveError('名刺情報で氏名を入力してください。未確定のまま下書きにも保存できます。');
@@ -77,21 +82,39 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
           await uploadPhoto(session, cardId, camera.photoUri);
           uploaded.current = camera.photoUri;
         }
-        await confirmCard(session, cardId, cardInfo);
+        confirmedPersonId = await confirmCard(session, cardId, cardInfo);
+        const target = serverTarget(people.find(person => person.id === personId));
+        if (!confirmedPersonId && (reservedPersonId.current || target || keepOwner)) throw new ApiError(409);
+        // 応答だけ失われた場合は、確定済みの所属を再度変更しない。
+        if (!keepOwner && reservedPersonId.current && confirmedPersonId !== reservedPersonId.current &&
+            confirmedPersonId !== target?.personId) {
+          setOwnerChanged(true);
+          setSaveError('この名刺の所属が変わりました。現在の所属を使って完了し、詳細の「人物の整理」で確認できます。');
+          return;
+        }
+        if (confirmedPersonId && (target || personId === newId || !personId || keepOwner)) {
+          if (target && confirmedPersonId !== target.personId) {
+            confirmedPersonId = await moveServerCard(session, cardId, confirmedPersonId, target);
+          }
+          localPersonId = undefined;
+        }
       } catch (error) {
         if (error instanceof Unauthorized) expired();
+        else if (error instanceof ApiError && (error.status === 404 || error.status === 409)) {
+          setSaveError('人物の情報が変わりました。下書き保存して戻り、追加先を確認してください。');
+        }
         else setSaveError('名刺を確定できませんでした。入力内容を下書きに保存しました。接続と入力を確認し、もう一度「完了」を押してください。');
         return;
       }
     }
     const record = action === 'draft' ? await snapshot(clips)
-      : await saveRecord(accountKey, id, date, camera.photoUri, clips, note, cardInfo, cardId, personId, participantIds);
-    onDone(record);
+      : await saveRecord(accountKey, id, date, camera.photoUri, clips, note, cardInfo, cardId, localPersonId, participantIds);
+    onDone(record, confirmedPersonId);
   }
   function snapshot(clips: AudioClip[]) {
     const { id, date } = registration.current!;
     return saveDraft(accountKey, id, date, camera.photoUri, clips, note, cardInfo, serverId.current,
-      !!camera.photoUri && uploaded.current === camera.photoUri, personId, participantIds);
+      !!camera.photoUri && uploaded.current === camera.photoUri, personId, participantIds, reservedPersonId.current);
   }
   const recording = useConversationRecording(save, draft?.audio.map(clip => ({
     uri: savedMediaUri(accountKey, draft, clip.file), durationMillis: clip.durationMillis,
@@ -104,7 +127,9 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
         const { id, date } = registration.current!;
         await snapshot(recording.savedClips.current);
         if (signal.aborted) throw new Error('読み取り中止');
-        serverId.current = await reserveCard(session, id, date, signal);
+        const reserved = await reserveCard(session, id, date, signal);
+        serverId.current = reserved.id;
+        reservedPersonId.current = reserved.personId;
         await snapshot(recording.savedClips.current);
       }
       if (signal.aborted) throw new Error('読み取り中止');
@@ -120,7 +145,7 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
   const cameraBusy = camera.phase === 'requesting' || camera.phase === 'capturing' || reading;
   const finish = () => {
     if (cameraBusy || recording.busy) return;
-    if (needsChoice) {
+    if (needsChoice && !keepOwner) {
       camera.cancel();
       setPanel('info');
       setSaveError('入力欄の下で追加先か「別人として登録」を選んでください。');
@@ -166,12 +191,13 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
                 setSaveError('');
                 setCardInfo(next);
               }} photoUri={camera.photoUri} readCard={readCard} onBusy={setReading} disabled={recording.busy}>
-                <PersonCandidates candidates={candidates} selectedId={personId} newId={newId}
+                {keepOwner ? <Text>サーバーの現在の所属を使います。</Text> :
+                <PersonCandidates candidates={candidates} selectedId={personId} newId={newId} serverCard={!!serverId.current}
                   onSelect={id => {
                     setPersonId(id);
                     setSelected(ids => ids.filter(other => other !== id));
                     setSaveError('');
-                  }} disabled={recording.busy || reading} />
+                  }} disabled={recording.busy || reading} />}
               </CardInfoEditor>
             ) : panel === 'memo' ? (
               <TextInput
@@ -245,6 +271,10 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
               </Text>
             )}
             {!!saveError && <Text accessibilityRole="alert" style={styles.error}>{saveError}</Text>}
+            {ownerChanged && !keepOwner && <Pressable accessibilityRole="button" disabled={recording.busy || cameraBusy}
+              style={styles.more} onPress={() => { setKeepOwner(true); setPersonId(undefined); setSaveError(''); }}>
+              <Text style={styles.mediaLabel}>現在の所属を使う</Text>
+            </Pressable>}
             {recording.message !== '' && (
               <Text accessibilityRole="alert" style={styles.error}>{recording.message}</Text>
             )}

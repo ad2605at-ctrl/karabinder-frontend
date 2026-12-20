@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { findCandidates, serverPersonKey, type Person, type PersonLink } from './people';
+import { findCandidates, serverMove, serverPersonKey, type Person, type PersonLink } from './people';
 import { PersonLinksChanged } from './records';
 import type { ContactCard } from './sampleCards';
 import { ApiError, Unauthorized } from './session';
@@ -42,6 +42,7 @@ export function PersonLinkScreen({ card, currentId, actions, saving, setSaving, 
     }
   }
   const target = candidates.find(item => item.person.id === choice)?.person;
+  const toServer = current && choice !== undefined && serverMove(card, current, target) !== undefined;
   const remaining = current?.cards.filter(item => item.id !== card.id) ?? [];
   const unavailable = stale || (!actions.available || !current?.cards.some(item => item.id === card.id) ||
     (choice === null && !remaining.length) || (choice && !target)
@@ -59,7 +60,8 @@ export function PersonLinkScreen({ card, currentId, actions, saving, setSaving, 
       else if (cause instanceof ApiError && cause.status === 404) setStale('名刺または追加先が見つかりません。');
       else if (cause instanceof PersonLinksChanged || (cause instanceof ApiError && cause.status === 409)) {
         setStale('人物の情報が変わりました。一覧を読み直して選び直してください。');
-      } else setError('変更を保存できませんでした。内容を確認してもう一度お試しください。');
+      } else if (toServer) setStale('サーバーの保存結果を確認できませんでした。一覧を読み直して確認してください。');
+      else setError('変更を保存できませんでした。内容を確認してもう一度お試しください。');
     } finally {
       busy.current = false;
       setSaving(false);
@@ -79,7 +81,10 @@ export function PersonLinkScreen({ card, currentId, actions, saving, setSaving, 
       <Text accessibilityRole="header" style={styles.title}>人物の整理</Text>
     </View>
     <ScrollView key={choice === undefined ? 'choose' : 'confirm'} contentContainerStyle={styles.content}>
-      <Text style={styles.hint}>この端末の現在のアカウントにだけ反映されます。</Text>
+      <Text style={styles.hint}>{choice === undefined && card.serverPersonId
+        ? 'サーバー上の名刺を整理できます。確定前に保存先を確認してください。'
+        : toServer ? '保存先　サーバー（同じアカウントの端末に反映）'
+        : 'この端末の現在のアカウントにだけ反映されます。'}</Text>
       <Text style={styles.name}>対象の名刺</Text>
       <CardLabel card={card} />
       {unavailable ? <>

@@ -13,10 +13,10 @@ import { deleteCard, loadNextActions, loadPersonLinks, loadRecords, PersonLinksC
   updateLocalIndustry, updateLocalRecord, updateParticipants, type SavedRecord } from './src/records';
 import { normalizeIndustry, type CardInfo, type Edit } from './src/cardInfo';
 import { useConversationSearch } from './src/useConversationSearch';
-import { buildPersonCards, collectPeople, participantIndex, type PersonLink } from './src/people';
+import { buildPersonCards, collectPeople, participantIndex, serverMove, type PersonLink } from './src/people';
 import { localDay, type NewConversation } from './src/conversations';
 import { AccountGate } from './src/AccountGate';
-import { loadAccountCards, Unauthorized, type CardHistory, type Session } from './src/session';
+import { loadAccountCards, moveServerCard, Unauthorized, type CardHistory, type Session } from './src/session';
 
 function savedCard(accountKey: string, record: SavedRecord): ContactCard {
   return {
@@ -177,15 +177,34 @@ function AccountList({ session, signOut, expired }: {
   const selectedCard = completed.find(card => card.id === selected?.id);
   const pending = pendingActions(actions, completed);
   async function changePerson(card: ContactCard, targetId: string | null) {
-    if (!selectedCard?.history?.some(item => item.id === card.id)) throw new PersonLinksChanged();
-    const previousId = String(selectedCard.id);
+    const current = people.find(person => person.id === selectedCard?.id);
+    const target = people.find(person => person.id === targetId);
+    if (!current?.cards.some(item => item.id === card.id) || (targetId && !target)) throw new PersonLinksChanged();
+    const previousId = current.id;
+    const move = serverMove(card, current, target);
+    const lastCard = current.cards.length === 1;
     // 最初の名刺を分ける場合も、元の人物IDは残りの名刺が使い続ける。
-    const personId = targetId ?? 'local-person-' + randomUUID();
-    const lastCard = selectedCard.history.filter(item => !item.shared).length === 1;
-    const next = await savePersonLink(session.accountKey, String(card.id), { previousId, personId }, personLinks, lastCard);
-    setPersonLinks(next);
+    let personId = targetId ?? 'local-person-' + randomUUID();
+    if (move !== undefined && card.serverCardId && card.serverPersonId) {
+      const updated = await moveServerCard(session, card.serverCardId, card.serverPersonId, move);
+      if (!move && updated === card.serverPersonId) throw new PersonLinksChanged();
+      personId = targetId ?? 'person-' + updated;
+      setServerCards(cards => cards.map(item => item.serverCardId === card.serverCardId
+        ? { ...item, serverPersonId: updated } : item));
+    }
+    const link = { previousId, personId, ...(move !== undefined && { serverManaged: true }) };
+    let notice = targetId ? 'この人物に名刺を追加しました' : '名刺を別人に分けました';
+    try {
+      setPersonLinks(await savePersonLink(session.accountKey, String(card.id), link, personLinks, lastCard));
+      if (move !== undefined) notice += '（サーバーに保存済み）';
+    } catch (error) {
+      if (move === undefined) throw error;
+      // サーバーで確定済みの操作を、端末側の書き込み失敗で再送させない。
+      notice = 'サーバーに保存しました。端末の参加者との関連付けを保存できませんでした。';
+      void reloadRecords();
+    }
     setSelected(undefined);
-    setNotice(targetId ? 'この人物に名刺を追加しました' : '名刺を別人に分けました');
+    setNotice(notice);
     list.current?.scrollToOffset({ offset: 0, animated: false });
   }
   function applyFilter(value?: AppliedFilter) {
@@ -250,10 +269,15 @@ function AccountList({ session, signOut, expired }: {
     setRecords(current => current.map(record => record.serverCardId === id && !record.status
       ? { ...record, cardInfo: { ...record.cardInfo, ...info } } : record));
   }
-  const closeRegistration = (record?: SavedRecord) => {
+  const closeRegistration = (record?: SavedRecord, serverPersonId?: number) => {
     if (record) {
+      if (serverPersonId && record.serverCardId) {
+        const confirmed = { ...savedCard(session.accountKey, record), serverPersonId };
+        setServerCards(cards => [confirmed, ...cards.filter(item => item.serverCardId !== record.serverCardId)]);
+      }
       setRecords(current => [record, ...current.filter(item => item.id !== record.id)]);
       if (record.status === 'draft') {
+        if (record.serverCardId) void reloadRecords();
         search.change('');
         setApplied(undefined);
         list.current?.scrollToOffset({ offset: 0, animated: false });

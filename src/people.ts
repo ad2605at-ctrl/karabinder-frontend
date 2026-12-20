@@ -2,24 +2,52 @@ import type { ContactCard } from './sampleCards';
 
 export type Person = { id: string; cards: ContactCard[] };
 export type Candidate = { person: Person; matched: ContactCard };
-export type PersonLink = { personId: string; previousId: string; participantAliases?: string[] };
+export type PersonLink = { personId: string; previousId: string; participantAliases?: string[]; serverManaged?: boolean };
 
 export function serverPersonKey(card: ContactCard) {
   return card.serverPersonId ? 'person-' + card.serverPersonId : undefined;
+}
+
+// 表示用キーには端末のUUIDや旧版の名刺IDもある。APIへ渡すIDは実際の名刺からだけ取得する。
+export function serverTarget(person?: Person) {
+  const cards = person?.cards.filter(card => card.serverCardId && card.serverPersonId) ?? [];
+  const first = cards[0];
+  if (!first?.serverPersonId || !first.serverCardId ||
+      (person?.id !== serverPersonKey(first) && !cards.some(card => String(card.id) === person?.id)) ||
+      cards.some(card => card.serverPersonId !== first.serverPersonId)) return;
+  return { personId: first.serverPersonId, cardId: first.serverCardId };
+}
+
+export function serverMove(card: ContactCard, current: Person, target?: Person) {
+  if (!card.serverCardId || !card.serverPersonId) return;
+  if (target) return serverTarget(target);
+  // 端末内でだけまとめた名刺は、サーバーでは元から別人のため端末側だけを分ける。
+  if (current.cards.some(other => other.id !== card.id && other.serverPersonId === card.serverPersonId)) return null;
 }
 
 // 旧版で最初の名刺IDが人物IDになっている場合も、既存のまとまりを維持する。
 export function collectPeople(cards: ContactCard[], links: ReadonlyMap<string, PersonLink> = new Map()): Person[] {
   const groups = new Map<string, Person>();
   const localGroups = new Set([...links.values()].flatMap(link => [link.personId, link.previousId]));
-  for (const card of cards) {
-    if (!card.isDraft && !card.isSample && !card.record?.cardDeleted && !card.record?.conversationOnly &&
-        card.personId && !links.has(String(card.id))) localGroups.add(card.personId);
+  const active = cards.filter(card => !card.isDraft && !card.isSample && !card.record?.cardDeleted && !card.record?.conversationOnly);
+  for (const card of active) {
+    if (card.personId && !links.has(String(card.id))) localGroups.add(card.personId);
   }
-  for (const card of cards) {
-    if (card.isDraft || card.isSample || card.record?.cardDeleted || card.record?.conversationOnly) continue;
+  const legacy = new Map<string, string>();
+  for (const card of active) {
     const key = String(card.id);
-    const id = links.get(key)?.personId ?? card.personId ?? (localGroups.has(key) ? key : serverPersonKey(card) ?? key);
+    const server = serverPersonKey(card);
+    const link = links.get(key);
+    const local = link?.personId ?? card.personId;
+    if (server && localGroups.has(key) && !link?.serverManaged && (!local || local === key)) legacy.set(server, key);
+  }
+  for (const card of active) {
+    const key = String(card.id);
+    const link = links.get(key);
+    const server = serverPersonKey(card);
+    // サーバーで変更済みの名刺は、端末に残した参加者の参照情報で最新の所属を上書きしない。
+    const local = link?.serverManaged && server ? undefined : link?.personId ?? card.personId;
+    const id = local ?? (server ? legacy.get(server) ?? server : key);
     const group = groups.get(id);
     if (group) group.cards.push(card);
     else groups.set(id, { id, cards: [card] });
@@ -38,6 +66,11 @@ export function participantIndex(people: Person[], links: ReadonlyMap<string, Pe
   for (const person of people) {
     for (const card of person.cards) {
       const link = links.get(String(card.id));
+      if (card.serverCardId && card.serverPersonId) {
+        ids.set(String(card.id), person.id);
+        ids.set('server-' + card.serverCardId, person.id);
+        ids.set('person-' + card.serverPersonId, person.id);
+      }
       for (const alias of link?.participantAliases ?? []) ids.set(alias, person.id);
     }
   }
