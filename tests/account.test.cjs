@@ -34,6 +34,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const edits = [];
   const conversationTags = new Map();
   const personLinks = new Map();
+  const actionStore = new Map();
+  let failActionSave = false;
   let linkFailure, linkWrites = 0;
   const cardTags = [{id:1,name:'名刺の候補',source:'auto'}];
   let failTagSave = false;
@@ -211,6 +213,13 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name === 'react-native-safe-area-context') return {SafeAreaView: 'SafeAreaView', SafeAreaProvider: 'SafeAreaProvider'};
       if (name.endsWith('/records')) return {
         PersonLinksChanged: class extends Error {},
+        loadNextActions: async account => ({items:actionStore.get(account) ?? [], unreadable:false}),
+        saveNextActions: async (account,key,expected,items) => {
+          if (failActionSave) throw Error('disk full');
+          const current = actionStore.get(account) ?? [];
+          assert.equal(JSON.stringify(current.filter(row=>row.cardKey===key)),JSON.stringify(expected));
+          actionStore.set(account,[...current.filter(row=>row.cardKey!==key),...items]);
+        },
         loadPersonLinks: async account => personLinks.get(account) ?? new Map(),
         savePersonLink: async (account,id,link,expected) => {
           linkWrites++;
@@ -269,7 +278,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
-      return load(relative + (/AccountGate|CardDetailScreen|CardFilterScreen|MailDraftScreen|PersonLinkScreen|ParticipantPicker|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|ConversationTags|Recordings|ExportScreen/.test(name) ? '.tsx' : '.ts'));
+      return load(relative + (/AccountGate|CardDetailScreen|CardFilterScreen|MailDraftScreen|PersonLinkScreen|ParticipantPicker|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|ConversationTags|NextActions|Recordings|ExportScreen/.test(name) ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
       URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});
@@ -314,6 +323,72 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   assert.equal(cards().filter(card => card.name === '確定済み').length, 1);
   assert(!cards().some(card => card.name.startsWith('読み取り下書き-')));
   assert(cards().some(card => card.note === 'Aの記録'));
+  await t.test('pending actions open the exact older card and conversation, retain completion and allow retry', async () => {
+    const openGroup = async () => {
+      const item=cards().find(card=>card.id==='server-4');
+      const row=ui.root.findByType('FlatList').props.renderItem({item});
+      await act(async()=>row.props.onPress());
+    };
+    await openGroup();
+    await press('＋ 追加');
+    await press('アクションを保存');
+    assert(hasText('アクションの内容を入力してください。'));
+    await type('アクションの内容','来週電話');
+    await type('アクションの期限','20260230');
+    await press('アクションを保存');
+    assert(hasText('期限を実在する日付で入力してください（例 20261225）。'));
+    await press('1週間後');
+    failActionSave=true;
+    await press('アクションを保存');
+    assert.equal(input('アクションの内容').value,'来週電話');
+    assert(hasText('保存できませんでした。入力内容を確認して再度保存してください。'));
+    failActionSave=false;
+    await press('アクションを保存');
+    assert(hasText('来週電話'));
+    await press('開く');
+    assert(!hasText('来週電話'));
+    await press('表示する');
+    assert(hasText('他の要約'));
+    await press('＋ 追加');
+    await type('アクションの内容','古い会話の見積書');
+    await type('アクションの期限','２００１０１０１');
+    const submit=ui.root.findAllByType('Pressable').find(b=>b.findAllByType('Text')
+      .some(text=>text.children.includes('アクションを保存'))).props.onPress;
+    await act(async()=>{await Promise.all([submit(),submit()]);});
+    assert(hasText('期限切れ'));
+    const rows=[...actionStore.values()][0];
+    assert.equal(rows.length,2);
+    assert.equal(rows[0].cardKey,'local-second');
+    assert.equal(rows[1].cardKey,'server-4');
+    assert.equal(rows[1].meetingId,22);
+    await restart();
+    await press('未対応 2件');
+    const labels=ui.root.findAllByType('Text').map(n=>n.children.join(''));
+    assert(labels.indexOf('古い会話の見積書')<labels.indexOf('来週電話'));
+    await press('会話を開く');
+    assert(hasText('他の要約') && hasText('古い会話の見積書'));
+    assert(!hasText('初回の要約'));
+    await press('完了にする');
+    assert(hasText('完了済み'));
+    await press('戻る');
+    assert(!hasText('古い会話の見積書') && hasText('来週電話'));
+    await press('会話を開く');
+    assert(hasText('再会のメモ'));
+    await press('戻る');
+    await press('完了にする');
+    assert(hasText('未対応のアクションはありません。'));
+    await restart();
+    assert(hasText('未対応 0件'));
+    await openGroup();
+    assert(hasText('来週電話') && hasText('完了済み'));
+    await press('開く'); await press('表示する');
+    assert(hasText('完了済み') && hasText('2001/01/01'));
+    await press('未対応に戻す');
+    await press('戻る');
+    assert(hasText('未対応 1件'));
+    actionStore.clear();
+    await restart();
+  });
   await t.test('move only the displayed card, cancel, retry, restore after restart and rejoin after a name change', async () => {
     async function open(id) {
       const item = cards().find(card => card.id === id);

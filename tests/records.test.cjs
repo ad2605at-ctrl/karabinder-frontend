@@ -59,6 +59,8 @@ function setup(t) {
       updateParticipants: (...args) => output.updateParticipants(accountKey, ...args),
       deleteCard: id => output.deleteCard(accountKey, id),
       loadRecords: () => output.loadRecords(accountKey),
+      loadNextActions: () => output.loadNextActions(accountKey),
+      saveNextActions: (...args) => output.saveNextActions(accountKey, ...args),
       loadPersonLinks: () => output.loadPersonLinks(accountKey),
       savePersonLink: (...args) => output.savePersonLink(accountKey, ...args),
       saveTags: (...args) => output.saveConversationTags(accountKey, ...args),
@@ -80,6 +82,64 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+test('next actions survive restart and failed saves and isolate accounts, local and server meetings', async t => {
+  const {store,load,fail} = setup(t);
+  await store.saveRecord('4',date,null,[],'元の記録');
+  const local = {cardKey:'local-4',meetingId:0,id:1,due:'2028-02-29',text:'資料を送る',done:false};
+  const remote = {...local,cardKey:'server-4',meetingId:1,text:'電話する'};
+  await store.saveNextActions('local-4',[],[local]);
+  await store.saveNextActions('server-4',[],[remote]);
+  assert.equal((await load('test-2').loadNextActions()).items.length,0);
+  const done = {...local,done:true};
+  for (const step of ['write','move']) {
+    fail(step);
+    await assert.rejects(store.saveNextActions('local-4',[local],[done]));
+    assert.equal((await load().loadNextActions()).items.find(r=>r.cardKey==='local-4').done,false);
+  }
+  fail('');
+  await store.saveNextActions('local-4',[local],[done]);
+  await assert.rejects(store.saveNextActions('local-4',[local],[local]));
+  const {items,unreadable}=await load().loadNextActions();
+  assert.equal(unreadable,false);
+  assert.deepEqual(structuredClone(items.find(r=>r.cardKey==='local-4')),done);
+  assert.deepEqual(structuredClone(items.find(r=>r.cardKey==='server-4')),remote);
+  await store.deleteCard('4');
+  assert.deepEqual(structuredClone((await load().loadNextActions()).items),[remote]);
+});
+
+test('action validation rejects malformed dates and keys, duplicate ids and corrupt revisions', async t => {
+  const {store,base,load} = setup(t);
+  const action={cardKey:'server-7',meetingId:5,id:1,due:'2027-01-01',text:'訪問',done:false};
+  for (const change of [{cardKey:'../x'},{cardKey:'local-missing'},{due:'2026-02-29'},{text:'   '},{meetingId:0},{done:1}]) {
+    await assert.rejects(store.saveNextActions(change.cardKey??action.cardKey,[],[{...action,...change}]));
+  }
+  await assert.rejects(store.saveNextActions(action.cardKey,[],[action,action]));
+  await store.saveNextActions(action.cardKey,[],[action]);
+  const file=path.join(base,'karabinder-accounts','test-1','server-actions','server-7','edit-1.json');
+  fs.writeFileSync(file,'broken');
+  assert((await load().loadNextActions()).unreadable);
+  await assert.rejects(store.saveNextActions(action.cardKey,[],[action]));
+  assert.equal(fs.readFileSync(file,'utf8'),'broken');
+});
+
+test('deleting a shared card keeps the original action editable and removes later meeting actions', async t => {
+  const {store,load} = setup(t);
+  const info={name:'青木',company:'A',job_title:'',email:'',phone:''};
+  await store.saveRecord('guest',date,null,[],'同席');
+  await store.saveRecord('owner',date,null,[],'共有',info,undefined,undefined,['guest']);
+  await store.updateLocalRecord('owner',{kind:'conversation',value:{met_at:date.toISOString(),summary:'個別'}});
+  const original={cardKey:'local-owner',meetingId:0,id:1,due:'2027-01-01',text:'資料を送る',done:false};
+  const later={...original,id:2,meetingId:1,text:'個別に訪問'};
+  await store.saveNextActions(original.cardKey,[],[original,later]);
+  await store.deleteCard('owner');
+  const remaining=await load().loadNextActions();
+  assert.deepEqual(structuredClone(remaining.items),[original]);
+  await store.saveNextActions(original.cardKey,[original],[{...original,done:true}]);
+  assert.equal((await load().loadNextActions()).items[0].done,true);
+  await store.deleteCard('guest');
+  assert.equal((await load().loadNextActions()).items.length,0);
+});
+
 function histories(records, links) {
   const { collectPeople, buildPersonCards } = require('../src/people.ts');
   const cards = records.map(record => ({
