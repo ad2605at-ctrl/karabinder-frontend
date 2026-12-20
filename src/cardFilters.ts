@@ -1,12 +1,13 @@
 import { localDay, normalizeTag, parseMeeting, type Conversation } from './conversations';
-import { searchCards } from './cardSearch';
+import { localHits, matchesContact, type ConversationHit } from './cardSearch';
 import type { ContactCard } from './sampleCards';
 
 export type CardFilter = { industry: string; tag: string; from: string; to: string };
 export const emptyFilter: CardFilter = { industry: '', tag: '', from: '', to: '' };
 export type TagIndex = Map<string, Map<number, string[]>>;
 export type MeetingDates = Map<number, Pick<Conversation, 'id' | 'met_at'>[]>;
-export type CardMatch = { card: ContactCard; day: string; meetingId?: number };
+export type CardMatch = { card: ContactCard; day: string; meetingId?: number; hit?: ConversationHit };
+export type AppliedFilter = { filter: CardFilter; index: TagIndex; history: MeetingDates };
 
 export function filterDay(input: string) {
   if (!input.trim()) return '';
@@ -58,7 +59,7 @@ export function needsMeetings(card: ContactCard, filter: CardFilter, index: TagI
   return last > filter.to || (original(card) && card.lastMetOn > filter.to && inRange(last, filter));
 }
 
-function matchCard(card: ContactCard, filter: CardFilter, index: TagIndex, history: MeetingDates) {
+function matchCard(card: ContactCard, filter: CardFilter, index: TagIndex, history: MeetingDates, hit?: ConversationHit) {
   if (card.shared || card.isDraft || card.isSample || (filter.industry && card.industry !== filter.industry)) return;
   const common = commonTag(card, filter.tag);
   const local = index.get('local-' + card.id);
@@ -66,9 +67,16 @@ function matchCard(card: ContactCard, filter: CardFilter, index: TagIndex, histo
   const dates = server ? history.get(server) : card.conversations;
   const matches: CardMatch[] = [];
   const add = (day: string, meetingId?: number) => {
-    if (inRange(day, filter)) matches.push({ card, day, meetingId });
+    if (hit && hit.meetingId !== meetingId) return;
+    if (inRange(day, filter)) matches.push({ card, day, meetingId, hit });
   };
   const tags = server ? index.get('server-' + server) : local;
+  if (server && hit && hit.meetingId !== 0) {
+    if (common || tags?.get(hit.meetingId)?.includes(filter.tag)) {
+      if (hit.day || (!filter.from && !filter.to)) add(hit.day ?? card.lastMetOn, hit.meetingId);
+    }
+    return matches[0];
+  }
   for (const item of dates ?? []) {
     if (common || tags?.get(item.id)?.includes(filter.tag)) add(localDay(new Date(item.met_at)), item.id);
   }
@@ -81,21 +89,32 @@ function matchCard(card: ContactCard, filter: CardFilter, index: TagIndex, histo
   return matches.sort((a, b) => b.day.localeCompare(a.day))[0];
 }
 
-export function filterPeople(cards: ContactCard[], query: string, filter: CardFilter,
-  index: TagIndex, history: MeetingDates) {
+export function filterPeople(cards: ContactCard[], query: string, applied?: AppliedFilter,
+  remote?: ReadonlyMap<number, ConversationHit>) {
   // 同じ人の古い名刺の業界と、新しい名刺の会話を組み合わせて一致させない。
   const result: { person: ContactCard; matches: CardMatch[] }[] = [];
-  const normalized = { ...filter, tag: normalizeTag(filter.tag) };
+  const filter = applied && { ...applied.filter, tag: normalizeTag(applied.filter.tag) };
+  const keyword = query.trim().toLowerCase();
+  // 氏名・会社名、端末内の部分一致、サーバーの類似度順。同じ人は先頭の一致から開く。
+  const rank = (match: CardMatch) => match.hit?.rank ?? -2;
+  const compare = (a: CardMatch, b: CardMatch) => rank(a) - rank(b) || (applied ? b.day.localeCompare(a.day) : 0);
   for (const person of cards) {
     const matches: CardMatch[] = [];
-    for (const card of searchCards(person.history ?? [person], query)) {
-      const match = matchCard(card, normalized, index, history);
-      if (match) matches.push(match);
+    for (const card of person.history ?? [person]) {
+      const candidates: (ConversationHit | undefined)[] = localHits(card, keyword);
+      const related = card.serverCardId && !card.isDraft && remote?.get(card.serverCardId);
+      if (related) candidates.push(related);
+      if (matchesContact(card, keyword)) candidates.push(undefined);
+      for (const hit of candidates) {
+        const match = applied && filter ? matchCard(card, filter, applied.index, applied.history, hit)
+          : { card, day: card.lastMetOn, meetingId: hit?.meetingId, hit };
+        if (match) { matches.push(match); break; }
+      }
     }
     if (matches.length) {
-      matches.sort((a, b) => b.day.localeCompare(a.day));
+      matches.sort(compare);
       result.push({ person, matches });
     }
   }
-  return result.sort((a, b) => b.matches[0].day.localeCompare(a.matches[0].day));
+  return result.sort((a, b) => compare(a.matches[0], b.matches[0]));
 }

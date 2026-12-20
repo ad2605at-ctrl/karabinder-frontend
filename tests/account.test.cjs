@@ -20,6 +20,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const env = { EXPO_PUBLIC_API_URL: 'https://api.example.test' };
   const password = 'テスト +&=pass';
   let offline = false, rejectMe = false, rejectCards = false;
+  const searches = [];
+  let searchStatus = 200, searchRows = [], waitSearch;
   let industry = '製造';
   const server = {id: 4, name: '過去の氏名', company: '以前の会社', phone:'03-0000-0000', created_at: '2026-11-01T08:00:00Z'};
   const conversations = [
@@ -97,6 +99,14 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     const header = options.headers.Authorization;
     assert(['Bearer test-a', 'Bearer test-b'].includes(header));
     const who = header.slice(-1);
+    if (pathname === '/search') {
+      assert.equal(who, 'a');
+      assert.equal(searchParams.get('limit'), '50');
+      searches.push({query:searchParams.get('q'), signal:options.signal});
+      const response = reply(searchStatus, searchRows);
+      if (waitSearch) await waitSearch;
+      return response;
+    }
     if (pathname.endsWith('/draft-message')) {
       assert.equal(options.method, 'POST');
       assert.equal(options.headers['Content-Type'], 'application/json');
@@ -323,6 +333,78 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   assert.equal(cards().filter(card => card.name === '確定済み').length, 1);
   assert(!cards().some(card => card.name.startsWith('読み取り下書き-')));
   assert(cards().some(card => card.note === 'Aの記録'));
+  const keyword = '氏名・会社名・会話で検索';
+  const hit = (id, conversation_id, text, kind='summary') => ({
+    card:{id}, similarity:0.8, match:{kind,text,conversation_id},
+  });
+  await t.test('typing stays local, semantic results open the matched historical meeting and clear restores all', async () => {
+    const count = cards().length;
+    await type(keyword,'再会のメモ');
+    assert.equal(cards().length,1);
+    assert.equal(cards()[0].id,'server-4');
+    await type(keyword,'  棚卸し & 発注+入庫  ');
+    assert.equal(cards().length,0);
+    assert.equal(searches.length,0);
+    searchRows = [hit(4,22,'過去の発注課題','pain_point'),hit(2,33,'別企業の在庫'),hit(3,54,'下書き'),hit(999,67,'不明')];
+    await press('会話を検索');
+    assert.equal(searches[0].query,'棚卸し & 発注+入庫');
+    assert.equal(cards().map(c=>c.id).join(','),'server-4,linked');
+    const row=ui.root.findByType('FlatList').props.renderItem({item:cards()[0],index:0});
+    assert.equal(row.props.excerpt,'関連する課題　過去の発注課題');
+    await act(async()=>row.props.onPress());
+    assert(hasText('他の要約') && !hasText('初回の要約'));
+    await press('戻る');
+    assert.equal(cards().length,2);
+    await type(keyword,'');
+    assert.equal(cards().length,count);
+  });
+  await t.test('semantic results must match the date of the actual meeting, not a different meeting', async () => {
+    searchRows = [hit(4,22,'他の要約')];
+    await type(keyword,'棚卸し');
+    await press('会話を検索');
+    await press('絞込');
+    await type('開始日','20261101');
+    await press('適用する');
+    assert.equal(cards().length,0);
+    await press('絞込');
+    await type('開始日','20261010');
+    await press('適用する');
+    assert.equal(cards().length,1);
+    assert.equal(cards()[0].lastMetOn,'2026-10-10');
+    await press('絞込解除');
+    await type(keyword,'');
+  });
+  await t.test('failed search retains local results, retry and late responses cannot replace a new query', async () => {
+    await type(keyword,'再会のメモ');
+    searchStatus=503;
+    await press('会話を検索');
+    assert(hasText('再試行') && cards().length===1);
+    searchStatus=200;
+    searchRows=[hit(2,0,'不正なID')];
+    await press('再試行');
+    assert(hasText('再試行') && cards().length===1);
+    searchRows=[hit(2,45,'別企業')];
+    await press('再試行');
+    assert.equal(cards().length,2);
+    let finish;
+    waitSearch = new Promise(resolve=>{finish=resolve;});
+    let pending;
+    await act(async()=>{pending=input(keyword).onSubmitEditing();});
+    assert(hasText('中止'));
+    await type(keyword,'在庫確認');
+    assert(searches.at(-1).signal.aborted);
+    waitSearch=undefined;
+    searchRows=[];
+    await press('会話を検索');
+    await act(async()=>{finish();await pending;});
+    assert.equal(cards().length,0);
+    assert.equal(ui.root.findByType('FlatList').props.ListEmptyComponent.props.children,'一致する名刺がありません');
+    const before=searches.length;
+    await type(keyword,'あ'.repeat(201));
+    await press('会話を検索');
+    assert.equal(searches.length,before);
+    await type(keyword,'');
+  });
   await t.test('pending actions open the exact older card and conversation, retain completion and allow retry', async () => {
     const openGroup = async () => {
       const item=cards().find(card=>card.id==='server-4');
@@ -511,10 +593,10 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     assert.equal(cards().length,1);
     assert.equal(cards()[0].lastMetOn,'2026-10-10');
     assert.equal(cards()[0].company,'以前の会社');
-    await type('氏名・会社名で検索','新会社');
+    await type('氏名・会社名・会話で検索','新会社');
     assert.equal(cards().length,0);
     assert.equal(ui.root.findByType('FlatList').props.ListEmptyComponent.props.children,'条件に一致する名刺がありません');
-    await type('氏名・会社名で検索','以前の会社');
+    await type('氏名・会社名・会話で検索','以前の会社');
     const row = ui.root.findByType('FlatList').props.renderItem({item:cards()[0],index:0});
     await act(async () => row.props.onPress());
     assert(hasText('過去の氏名') && hasText('他の要約') && !hasText('初回の要約'));
@@ -524,8 +606,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     await press('キャンセル');
     assert(hasText('絞込解除'));
     await press('絞込解除');
-    assert.equal(input('氏名・会社名で検索').value,'以前の会社');
-    await type('氏名・会社名で検索','');
+    assert.equal(input('氏名・会社名・会話で検索').value,'以前の会社');
+    await type('氏名・会社名・会話で検索','');
     assert.equal(cards().length,all);
   });
   await t.test('a conversation tag must occur on the selected day and not on another meeting', async () => {
@@ -554,7 +636,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   });
   assert(![...secure.values()].join('').includes(password));
   await t.test('saving a linked draft reveals it above same-day cards and opens the correct draft', async () => {
-    const search = () => ui.root.findByProps({accessibilityLabel: '氏名・会社名で検索'}).props;
+    const search = () => ui.root.findByProps({accessibilityLabel: '氏名・会社名・会話で検索'}).props;
     const registration = () => ui.root.findByType('RegistrationScreen').props;
     await act(async () => { search().onChangeText('新会社'); });
     await press('＋ 登録');
@@ -998,10 +1080,10 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     assert.equal(edits.length,count);
     await press('戻る');
     await restart();
-    await type('氏名・会社名で検索','OCR訂正後');
+    await type('氏名・会社名・会話で検索','OCR訂正後');
     assert.equal(cards().length,1);
     assert.equal(cards()[0].id,'linked');
-    await type('氏名・会社名で検索','');
+    await type('氏名・会社名・会話で検索','');
     await openRow(cards().find(c=>c.isSample));
     assert(!hasText('編集'));
     assert(!hasText('その他の操作'));

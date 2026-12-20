@@ -265,7 +265,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
     items.sort(newestFirst);
   }
   const requested = items.find(item => item.id === meetingId);
-  const missing = fromPending && meetingId !== undefined && !requested;
+  const missing = meetingId !== undefined && !requested && (fromPending || !!history.detail);
   const meeting = requested ?? (missing ? undefined : items[0]);
   const nextActions = meeting && !card.isSample && (actionManager
     ? <ConversationActions manager={actionManager} key={'actions:' + actionCardKey(card, meeting.id) + ':' + meeting.id}

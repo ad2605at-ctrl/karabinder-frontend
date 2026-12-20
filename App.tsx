@@ -6,13 +6,13 @@ import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
 import { PendingActions, pendingActions, type ActionManager } from './src/NextActions';
 import { ExportScreen } from './src/ExportScreen';
-import { CardFilterScreen, type AppliedFilter } from './src/CardFilterScreen';
-import { emptyFilter, filterLabel, filterPeople } from './src/cardFilters';
+import { CardFilterScreen } from './src/CardFilterScreen';
+import { emptyFilter, filterLabel, filterPeople, type AppliedFilter } from './src/cardFilters';
 import { sampleCards, type ContactCard } from './src/sampleCards';
 import { deleteCard, loadNextActions, loadPersonLinks, loadRecords, PersonLinksChanged, saveNextActions, savePersonLink, savedMediaUri,
   updateLocalIndustry, updateLocalRecord, updateParticipants, type SavedRecord } from './src/records';
 import { normalizeIndustry, type CardInfo, type Edit } from './src/cardInfo';
-import { searchCards } from './src/cardSearch';
+import { useConversationSearch } from './src/useConversationSearch';
 import { buildPersonCards, collectPeople, participantIndex, type PersonLink } from './src/people';
 import { localDay, type NewConversation } from './src/conversations';
 import { AccountGate } from './src/AccountGate';
@@ -38,7 +38,7 @@ function savedCard(accountKey: string, record: SavedRecord): ContactCard {
   };
 }
 
-function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) {
+function CardRow({ card, excerpt, onPress }: { card: ContactCard; excerpt?: string; onPress: () => void }) {
   const day = card.lastMetOn.replace(/-/g, '/');
   const company = card.company ?? '会社名未登録';
   const name = card.name || (card.isDraft && card.record?.conversationOnly ? '会話の下書き' : '氏名未登録');
@@ -48,7 +48,7 @@ function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) 
       accessible
       accessibilityRole="button"
       accessibilityLabel={card.isDraft ? `下書き、${name}、${company}、${day}`
-        : `${name}、${company}、${card.dateLabel ?? '最後に会った日'} ${day}、履歴${count}件`}
+        : `${name}、${company}、${card.dateLabel ?? '最後に会った日'} ${day}、履歴${count}件` + (excerpt ? '、' + excerpt : '')}
       accessibilityHint={card.isDraft ? '下書きの編集を再開します' : '名刺の詳細を開きます'}
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
@@ -63,6 +63,7 @@ function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) 
           {card.isDraft && card.record?.conversationOnly ? card.note?.trim() || '録音あり' : company}
         </Text>
         {count > 1 && <Text style={styles.date}>名刺・会話の履歴 {count}件</Text>}
+        {!!excerpt && <Text numberOfLines={3} style={styles.excerpt}>{excerpt}</Text>}
       </View>
       {card.thumbnail && (
         <Image accessible={false} source={card.thumbnail} resizeMode="contain" style={styles.thumbnail} />
@@ -81,13 +82,15 @@ export default function App() {
 function AccountList({ session, signOut, expired }: {
   session: Session; signOut: () => void; expired: () => void;
 }) {
-  const [query, setQuery] = useState('');
   const list = useRef<FlatList<ContactCard>>(null);
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [activeDraft, setActiveDraft] = useState<SavedRecord | undefined>();
   const [filterOpen, setFilterOpen] = useState(false);
   const [applied, setApplied] = useState<AppliedFilter>();
+  const needDates = !!(applied?.filter.from || applied?.filter.to);
+  const search = useConversationSearch(session, expired, needDates);
+  const { query } = search;
   const [selected, setSelected] = useState<{ id: ContactCard['id']; cardId?: ContactCard['id']; meetingId?: number }>();
   const [records, setRecords] = useState<SavedRecord[]>([]);
   const [serverCards, setServerCards] = useState<ContactCard[]>([]);
@@ -164,11 +167,13 @@ function AccountList({ session, signOut, expired }: {
     .sort((a, b) => b.lastMetOn.localeCompare(a.lastMetOn));
   const cards = [...localCards.filter(card => card.isDraft), ...completed];
   const individual = completed.flatMap(person => person.history?.filter(card => !card.shared) ?? []);
-  const results = applied && filterPeople(completed, query, applied.filter, applied.index, applied.history);
-  const visible = results ? results.map(({ person, matches }) => {
-    const { card, day } = matches[0];
+  const results = filterPeople(cards, query, applied, search.hits);
+  const visible = results.map(({ person, matches }) => {
+    const { card, day, hit } = matches[0];
+    if (!applied || (hit && hit.rank >= 0 && !hit.day)) return person;
     return { ...card, id: person.id, history: person.history, lastMetOn: day, dateLabel: '一致した日' };
-  }) : searchCards(cards, query);
+  });
+  const hasConversation = results.some(row => row.matches.some(match => match.hit));
   const selectedCard = completed.find(card => card.id === selected?.id);
   const pending = pendingActions(actions, completed);
   async function changePerson(card: ContactCard, targetId: string | null) {
@@ -184,6 +189,10 @@ function AccountList({ session, signOut, expired }: {
     list.current?.scrollToOffset({ offset: 0, animated: false });
   }
   function applyFilter(value?: AppliedFilter) {
+    if (!needDates && (value?.filter.from || value?.filter.to) && (search.hits || search.busy)) {
+      search.change(query);
+      void search.submit(true);
+    }
     setApplied(value);
     setFilterOpen(false);
     setNotice('');
@@ -245,7 +254,7 @@ function AccountList({ session, signOut, expired }: {
     if (record) {
       setRecords(current => [record, ...current.filter(item => item.id !== record.id)]);
       if (record.status === 'draft') {
-        setQuery('');
+        search.change('');
         setApplied(undefined);
         list.current?.scrollToOffset({ offset: 0, animated: false });
       }
@@ -275,11 +284,16 @@ function AccountList({ session, signOut, expired }: {
           </View>
           <View style={styles.searchRow}>
             <TextInput
-              accessibilityLabel="氏名・会社名で検索"
-              placeholder="氏名・会社名で検索"
+              accessibilityLabel="氏名・会社名・会話で検索"
+              placeholder="氏名・会社名・会話で検索"
               placeholderTextColor="#4f655a"
               value={query}
-              onChangeText={setQuery}
+              onChangeText={value => {
+                search.change(value);
+                setNotice('');
+                list.current?.scrollToOffset({ offset: 0, animated: false });
+              }}
+              onSubmitEditing={() => search.submit()}
               autoCapitalize="none"
               autoCorrect={false}
               returnKeyType="search"
@@ -291,6 +305,19 @@ function AccountList({ session, signOut, expired }: {
               <Text style={styles.exportLabel}>絞込</Text>
             </Pressable>
           </View>
+          {!!query.trim() && <>
+            <View style={styles.searchRow}>
+              <Text accessibilityLiveRegion="polite" style={styles.criteria}>
+                {search.busy ? '会話を検索中…' : search.hits ? '会話を含む検索結果　' + visible.length + '件'
+                  : '氏名・会社名と端末の記録を検索'}
+              </Text>
+              <Pressable accessibilityRole="button" style={styles.retry}
+                onPress={search.busy ? () => search.change(query) : () => search.submit()}>
+                <Text style={styles.exportLabel}>{search.busy ? '中止' : search.error ? '再試行' : '会話を検索'}</Text>
+              </Pressable>
+            </View>
+            {!!search.error && <Text accessibilityRole="alert" style={styles.searchError}>{search.error}</Text>}
+          </>}
           {applied && <View style={styles.searchRow}>
             <Text style={styles.criteria} numberOfLines={2} accessibilityLiveRegion="polite">
               {visible.length}人　{filterLabel(applied.filter)}
@@ -315,22 +342,26 @@ function AccountList({ session, signOut, expired }: {
             data={visible}
             keyboardShouldPersistTaps="handled"
             keyExtractor={(card) => String(card.id)}
-            renderItem={({ item, index }) => <CardRow card={item} onPress={() => {
-              if (item.isDraft) {
-                const draft = records.find(record => record.id === item.id);
-                const index = participantIndex(people, personLinks);
-                setActiveDraft(draft?.participantIds ? { ...draft,
-                  participantIds: [...new Set(draft.participantIds.map(id => index.get(id) ?? id))],
-                } : draft);
-                setRegistrationOpen(true);
-              } else {
-                const match = results?.[index]?.matches[0];
-                setSelected({ id: item.id, cardId: match?.card.id, meetingId: match?.meetingId });
-              }
-            }} />}
-            ListEmptyComponent={loading ? undefined : (
+            renderItem={({ item, index }) => {
+              const match = results[index]?.matches[0];
+              const hit = match?.hit;
+              return <CardRow card={item} excerpt={hit && hit.label + '　' + hit.text} onPress={() => {
+                if (item.isDraft) {
+                  const draft = records.find(record => record.id === item.id);
+                  const participants = participantIndex(people, personLinks);
+                  setActiveDraft(draft?.participantIds ? { ...draft,
+                    participantIds: [...new Set(draft.participantIds.map(id => participants.get(id) ?? id))],
+                  } : draft);
+                  setRegistrationOpen(true);
+                } else {
+                  setSelected({ id: item.id, cardId: applied || hit ? match?.card.id : undefined, meetingId: match?.meetingId });
+                }
+              }} />;
+            }}
+            ListEmptyComponent={loading || search.busy || search.error ? undefined : (
               <Text accessibilityLiveRegion="polite" style={styles.empty}>
                 {applied ? '条件に一致する名刺がありません' :
+                  query.trim() && !search.hits ? '端末に一致する記録がありません。「会話を検索」でサーバーの要約や課題も探せます。' :
                   cards.length ? '一致する名刺がありません' : '登録された名刺はまだありません'}
               </Text>
             )}
@@ -354,8 +385,9 @@ function AccountList({ session, signOut, expired }: {
       </SafeAreaView>
       {filterOpen && <CardFilterScreen cards={individual} session={session} expired={expired}
         initial={applied?.filter ?? emptyFilter} apply={applyFilter} cancel={() => setFilterOpen(false)} />}
-      {exportOpen && <ExportScreen cards={results ? results.flatMap(row => row.matches.map(match => match.card)) : individual}
-        session={session} expired={expired} initialQuery={query}
+      {exportOpen && <ExportScreen cards={applied || hasConversation ? results.flatMap(row => row.matches
+        .map(match => match.card).filter(card => !card.shared && !card.isDraft && !card.isSample)) : individual}
+        session={session} expired={expired} initialQuery={hasConversation ? '' : query}
         close={message => { setExportOpen(false); setNotice(message); }} />}
       {registrationOpen && <RegistrationScreen draft={activeDraft} people={people} session={session}
         expired={expired} onDone={closeRegistration} />}
@@ -418,6 +450,8 @@ const styles = StyleSheet.create({
   filterButton: { minHeight: 48, paddingHorizontal: 14, justifyContent: 'center', borderRadius: 8,
     borderWidth: 1, borderColor: '#205c4a' },
   criteria: { flex: 1, color: '#205c4a', fontSize: 15, fontWeight: '600' },
+  excerpt: { marginTop: 6, color: '#205c4a', fontSize: 15, lineHeight: 22 },
+  searchError: { color: '#932d24', marginVertical: 6 },
   search: {
     flex: 1,
     minHeight: 48, marginVertical: 12, paddingHorizontal: 14,
