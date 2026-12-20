@@ -217,7 +217,7 @@ function AccountList({ session, signOut, expired }: {
     setApplied(previous => {
       if (!previous) return previous;
       const history = new Map(previous.history);
-      history.set(id, conversations.map(({ id, met_at }) => ({ id, met_at })));
+      history.set(id, conversations.map(({ id, met_at, tags }) => ({ id, met_at, tags })));
       return { ...previous, history };
     });
     setServerCards(current => {

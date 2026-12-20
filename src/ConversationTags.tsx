@@ -1,19 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { normalizeTag, tagSuggestions, validTag, type Conversation } from './conversations';
+import { normalizeTag, tagSuggestions, validTag, type Conversation, type ConversationTag } from './conversations';
 import { loadConversationTags, saveConversationTags } from './records';
 import type { ContactCard } from './sampleCards';
-import { attachCardTag, Unauthorized, type Session } from './session';
+import { attachCardTag, EditConflict, readServerTags, saveServerTags, Unauthorized, type Session } from './session';
 
-export function ConversationTags({ session, expired, card, meeting, cardTags, onAttached, onSaved, saving, setSaving }: {
+export function ConversationTags({ session, expired, card, meeting, cardTags, onAttached, onSaved, onServerTags, saving, setSaving }: {
   session: Session; expired: () => void; card: ContactCard; meeting: Conversation;
   cardTags: string[]; onAttached: (name: string) => void;
   onSaved: (key: string, id: number, names: string[]) => void;
+  onServerTags: (tags: ConversationTag[]) => void;
   saving: boolean; setSaving: (value: boolean) => void;
 }) {
-  const cardKey = card.serverCardId && meeting.id > 0
-    ? 'server-' + card.serverCardId : 'local-' + card.id;
-  const [saved, setSaved] = useState<string[]>();
+  const serverId = meeting.id > 0 ? card.serverCardId : undefined;
+  const cardKey = serverId ? 'server-' + serverId : 'local-' + card.id;
+  const [local, setLocal] = useState<string[]>();
+  const remote = serverId ? meeting.tags : undefined;
+  const confirmed = remote?.map(tag => tag.name) ?? [];
+  const saved = local && [...new Set([...confirmed, ...local])];
+  const attempted = useRef(new Set<string>());
+  const [needsRefresh, setNeedsRefresh] = useState(false);
   const [draft, setDraft] = useState<string[]>();
   const [input, setInput] = useState('');
   const [error, setError] = useState('');
@@ -26,7 +32,7 @@ export function ConversationTags({ session, expired, card, meeting, cardTags, on
     let active = true;
     setError('');
     loadConversationTags(session.accountKey, cardKey, meeting.id).then(tags => {
-      if (active) setSaved(tags);
+      if (active) setLocal(tags);
     }).catch(() => {
       if (active) setError('課題タグを読み込めませんでした。');
     });
@@ -48,6 +54,27 @@ export function ConversationTags({ session, expired, card, meeting, cardTags, on
     edit([...draft, name]);
   }
 
+  async function cancelEdit() {
+    if (busy.current) return;
+    if (serverId && needsRefresh) {
+      busy.current = true;
+      setSaving(true);
+      try {
+        onServerTags(await readServerTags(session, serverId, meeting.id));
+        setNeedsRefresh(false);
+      } catch (reason) {
+        if (reason instanceof Unauthorized) expired();
+        else setError('最新のタグを取得できませんでした。接続を確認してもう一度お試しください。');
+        return;
+      } finally {
+        busy.current = false;
+        setSaving(false);
+      }
+    }
+    attempted.current.clear();
+    edit();
+  }
+
   async function submit(attach?: string) {
     if (saving || busy.current) return;
     if (draft && input.trim()) return setError('入力中のタグを「追加」するか、入力欄を空にしてください。');
@@ -60,16 +87,38 @@ export function ConversationTags({ session, expired, card, meeting, cardTags, on
         await attachCardTag(session, card.serverCardId, attach);
         onAttached(attach);
         setNotice('名刺にも追加しました。');
+      } else if (draft && serverId && remote) {
+        const tags = await saveServerTags(session, serverId, meeting.id, remote, draft, attempted.current);
+        onServerTags(tags);
+        attempted.current.clear();
+        setNeedsRefresh(false);
+        edit();
+        setNotice('この会話の課題タグをサーバーに保存しました。');
+        // 旧版の端末タグは、利用者の確定とサーバーの保存確認が済むまで保持する。
+        if (local?.length) {
+          try {
+            await saveConversationTags(session.accountKey, cardKey, meeting.id, []);
+            setLocal([]);
+            onSaved(cardKey, meeting.id, []);
+          } catch {
+            setError('以前の端末タグが残っています。もう一度編集して保存してください。');
+          }
+        }
       } else if (draft) {
         await saveConversationTags(session.accountKey, cardKey, meeting.id, draft);
         onSaved(cardKey, meeting.id, draft);
-        setSaved(draft);
+        setLocal(draft);
         edit();
         setNotice('この会話の課題タグを端末に保存しました。');
       }
     } catch (reason) {
       if (reason instanceof Unauthorized) expired();
-      else setError(attach ? '名刺への追加を確認できませんでした。再度お試しください。'
+      else if (!attach && remote) {
+        setNeedsRefresh(true);
+        setError(reason instanceof EditConflict
+          ? 'ほかの端末でタグが変更されました。「最新のタグを読み直す」で確認してください。'
+          : '保存を確認できませんでした。一部反映された可能性があります。接続を確認し、もう一度「タグを保存」を押してください。');
+      } else setError(attach ? '名刺への追加を確認できませんでした。再度お試しください。'
         : '保存できませんでした。もう一度「タグを保存」を押してください。');
     } finally {
       busy.current = false;
@@ -109,6 +158,11 @@ export function ConversationTags({ session, expired, card, meeting, cardTags, on
         <Text style={styles.action}>タグを編集</Text>
       </Pressable>}
     </View>
+    {saved && <Text style={styles.hint}>{remote ? '保存先　サーバー（この会話のみ）'
+      : serverId ? '保存先　この端末（接続先のAPIは会話タグ未対応）' : '保存先　この端末'}</Text>}
+    {remote && !!local?.length && <Text style={styles.hint}>
+      以前この端末に保存したタグがあります。「タグを保存」で選択中のタグをサーバーに移します。
+    </Text>}
     {!saved && (error ? <Pressable accessibilityRole="button" style={styles.button}
       onPress={() => setAttempt(value => value + 1)}><Text style={styles.action}>タグを再読み込み</Text>
     </Pressable> : <Text style={styles.hint}>読み込み中…</Text>)}
@@ -117,7 +171,7 @@ export function ConversationTags({ session, expired, card, meeting, cardTags, on
         ? '候補が' + suggestions.length + '件あります。「タグを編集」で確認できます。'
         : 'この会話のタグは未設定です。'}</Text>}
       {saved.map(name => <View style={styles.row} key={name}>
-        <Text style={styles.name}>{name}</Text>
+        <Text style={styles.name}>{name}{remote && !confirmed.includes(name) ? '（端末のみ）' : ''}</Text>
         {!!card.serverCardId && (cardTags.includes(name)
           ? <Text style={styles.hint}>名刺に追加済み</Text>
           : <Pressable accessibilityRole="button" accessibilityLabel={name + 'を名刺にも追加'}
@@ -125,12 +179,12 @@ export function ConversationTags({ session, expired, card, meeting, cardTags, on
             <Text style={styles.action}>名刺にも追加</Text>
           </Pressable>)}
       </View>)}
-      {!!saved.length && <Text style={styles.hint}>{card.serverCardId
-        ? '会話ごとの選択はこの端末に保存します。名刺にも追加すると、サーバーでこの名刺の全会話に共通のタグになります。'
-        : 'この端末に保存したタグです。'}</Text>}
+      {!!saved.length && !!card.serverCardId && <Text style={styles.hint}>
+        「名刺にも追加」を押すと、サーバーでこの名刺の全会話に共通のタグになります。
+      </Text>}
     </>}
     {draft && <>
-      <Text style={styles.hint}>候補をタップして選択・解除します。選択内容はこの端末の会話ごとに保存します。</Text>
+      <Text style={styles.hint}>候補をタップして選択・解除します。チェックしたタグだけを保存します。</Text>
       {!!suggestions.length && choices(suggestions)}
       {!!cardOptions.length && <>
         <Text style={styles.hint}>この名刺のタグ（全会話共通）</Text>
@@ -148,8 +202,8 @@ export function ConversationTags({ session, expired, card, meeting, cardTags, on
       </View>
       {!!cardTags.length && <Text style={styles.hint}>会話から外しても名刺の共通タグは残ります。</Text>}
       <View style={styles.wrap}>
-        <Pressable accessibilityRole="button" disabled={saving} style={styles.button} onPress={() => edit()}>
-          <Text style={styles.action}>編集をやめる</Text>
+        <Pressable accessibilityRole="button" disabled={saving} style={styles.button} onPress={cancelEdit}>
+          <Text style={styles.action}>{needsRefresh ? '最新のタグを読み直す' : '編集をやめる'}</Text>
         </Pressable>
         <Pressable accessibilityRole="button" disabled={saving} style={[styles.chip, styles.active]} onPress={() => submit()}>
           <Text style={styles.white}>タグを保存</Text>

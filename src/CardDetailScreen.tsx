@@ -282,6 +282,11 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
     {meeting && <ConversationTags key={'tags:' + card.id + ':' + meeting.id}
       session={session} expired={expired} card={card} meeting={meeting} onSaved={reflectTags}
       saving={saving} setSaving={setSaving} cardTags={history.detail?.tags ?? []}
+      onServerTags={tags => {
+        const detail = history.detail;
+        if (detail) history.setDetail({ ...detail, conversations: detail.conversations.map(
+          item => item.id === meeting.id ? { ...item, tags } : item) });
+      }}
       onAttached={name => {
         const detail = history.detail;
         if (detail) history.setDetail({ ...detail, tags: [...new Set([...detail.tags, name])] });
