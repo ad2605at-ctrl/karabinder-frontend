@@ -38,6 +38,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const tagWrites = [];
   let tagSequence=100;
   const personLinks = new Map();
+  const personCards = [], moves = [];
   const actionStore = new Map();
   let failActionSave = false;
   let linkFailure, linkWrites = 0;
@@ -101,6 +102,22 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     const header = options.headers.Authorization;
     assert(['Bearer test-a', 'Bearer test-b'].includes(header));
     const who = header.slice(-1);
+    if (pathname.startsWith('/people/')) {
+      const id = Number(pathname.split('/')[2]);
+      const cards = personCards.filter(card => card.person_id === id);
+      return cards.length ? reply(200, structuredClone({id,cards})) : reply(404);
+    }
+    const moving = personCards.find(card => pathname === '/cards/' + card.id + '/person');
+    if (moving) {
+      assert.equal(options.method,'PATCH');
+      const body = JSON.parse(options.body);
+      moves.push([moving.id,body]);
+      if (moving.person_id !== body.expected_person_id) return reply(409);
+      moving.person_id = body.person_id ?? 303;
+      return reply(200,{...moving});
+    }
+    const personCard = personCards.find(card => pathname === '/cards/' + card.id);
+    if (personCard) return reply(200,{...personCard,conversations:[],notes:[]});
     if (pathname === '/tags') return reply(200, structuredClone(conversations.flatMap(row=>row.tags)));
     const route = /^\/conversations\/(\d+)\/tags(?:\/(\d+))?$/.exec(pathname);
     if (route) {
@@ -212,6 +229,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     assert.equal(searchParams.get('limit'), '100');
     if (rejectCards) return reply(401);
     return reply(200, [
+      ...structuredClone(personCards),
       {id: 1, name: who + '-server', company: null, created_at: '2026-12-10T09:00:00Z',
         industry:'建設',tags:[{name:'名刺の候補'}]},
       {...linked, name: who === 'a' ? linked.name : '確定済み'},
@@ -563,6 +581,50 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     // 既存の端末内の所属はサーバーの値で上書きしない。
     delete server.person_id;
     delete linked.person_id;
+    await restart();
+  });
+  await t.test('server grouping needs confirmation and respects changes made by another device', async () => {
+    personCards.push(
+      {id:11,person_id:101,name:'山川',company:'旧会社',created_at:'2026-10-01T09:00:00Z'},
+      {id:12,person_id:205,name:'山川',company:'新会社',created_at:'2026-11-01T09:00:00Z'});
+    async function organize(id) {
+      const item = cards().find(card => card.id === 'person-' + id);
+      assert(item);
+      const row = ui.root.findByType('FlatList').props.renderItem({item});
+      await act(async () => row.props.onPress());
+      await press('人物の整理');
+    }
+    await restart();
+    await organize(205);
+    await press('この人物に追加');
+    assert(hasText('保存先　サーバー（同じアカウントの端末に反映）'));
+    await press('キャンセル');
+    assert.equal(moves.length,0);
+    await press('この人物に追加');
+    await press('追加する');
+    assert.deepEqual(moves,[[12,{expected_person_id:205,person_id:101}]]);
+    await restart();
+    assert.equal(cards().find(c=>c.id==='person-101').history.length,2);
+    await organize(101);
+    await press('この名刺を別人に分ける');
+    await press('分ける');
+    assert.deepEqual(moves[1],[12,{expected_person_id:101,person_id:null}]);
+    await restart();
+    assert.equal(cards().find(c=>c.id==='person-101').history.length,1);
+    await organize(303);
+    await press('この人物に追加');
+    personCards[1].person_id=404;
+    await press('追加する');
+    assert(hasText('人物の情報が変わりました。一覧を読み直して選び直してください。'));
+    await press('一覧を再読み込み');
+    await organize(404);
+    await press('この人物に追加');
+    personCards[0].person_id=505;
+    await press('追加する');
+    assert(hasText('名刺または追加先が見つかりません。'));
+    assert.equal(moves.length,3);
+    personCards.length=0;
+    personLinks.clear();
     await restart();
   });
   await t.test('a confirmed namesake can join an existing group without moving the other cards', async () => {

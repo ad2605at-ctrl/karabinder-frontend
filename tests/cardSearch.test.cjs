@@ -1,7 +1,25 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { searchCards } = require('../src/cardSearch.ts');
-const { collectPeople, findCandidates } = require('../src/people.ts');
+const { collectPeople, findCandidates, participantIndex, serverMove, serverTarget } = require('../src/people.ts');
+
+test('legacy participants follow a server move and a subsequent change on another device', () => {
+  const old = {id:'old',personId:'old',serverCardId:7,serverPersonId:101,lastMetOn:'2026-11-30'};
+  const local = {id:'local',personId:'old',lastMetOn:'2026-12-01'};
+  const moved = {id:'server-8',serverCardId:8,serverPersonId:101,lastMetOn:'2026-12-02'};
+  const links = new Map([[moved.id,{personId:'old',previousId:'person-201',serverManaged:true,participantAliases:['person-201']}]]);
+  const people = collectPeople([old,local,moved],links);
+  assert.equal(people.length,1);
+  assert.equal(serverTarget(people[0]).personId,101);
+  assert.equal(serverMove(moved,people[0]),null);
+  assert.equal(serverMove(local,people[0]),undefined);
+  const separate = collectPeople([old,local,{...moved,serverPersonId:303}],links);
+  assert.equal(separate.length,2);
+  assert.equal(serverMove(old,separate[0]),undefined);
+  const aliases = participantIndex(separate,links);
+  assert.equal(aliases.get('person-201'),'person-303');
+  assert.equal(aliases.get('person-101'),'old');
+});
 
 test('proposed #66 responses keep card IDs stable before, during and after grouping', () => {
   const card = (id,person) => ({id:'server-'+id,serverCardId:id,serverPersonId:person,

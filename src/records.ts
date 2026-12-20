@@ -22,6 +22,7 @@ export type SavedRecord = {
   cardDeleted?: true;
   conversationOnly?: boolean;
   serverCardId?: number;
+  reservedPersonId?: number;
   photoUploaded?: boolean;
 };
 
@@ -81,6 +82,7 @@ async function readRecord(directory: Directory, id = directory.name, latest = ed
       (record.participantIds !== undefined && !validParticipants(record.participantIds)) ||
       (record.conversationOnly !== undefined && typeof record.conversationOnly !== 'boolean') ||
       (record.serverCardId !== undefined && (!Number.isSafeInteger(record.serverCardId) || record.serverCardId <= 0)) ||
+      (record.reservedPersonId !== undefined && (!Number.isSafeInteger(record.reservedPersonId) || record.reservedPersonId <= 0)) ||
       (record.photoUploaded !== undefined && typeof record.photoUploaded !== 'boolean') ||
       (record.cardInfo !== undefined && !isCardInfo(record.cardInfo))) {
     throw new Error('記録の形式を読み取れません。');
@@ -351,11 +353,12 @@ async function readPersonLinks(latest?: File): Promise<Map<string, PersonLink>> 
   const rows = JSON.parse(await latest.text());
   if (!Array.isArray(rows)) throw new Error('人物の関連付けを読み取れません。');
   for (const row of rows) {
-    const { cardId, personId, previousId, participantAliases } = row ?? {};
+    const { cardId, personId, previousId, participantAliases, serverManaged } = row ?? {};
     if (![cardId, personId, previousId].every(id => typeof id === 'string' && validPersonId(id)) ||
         (participantAliases !== undefined && !validParticipants(participantAliases)) ||
+        (serverManaged !== undefined && typeof serverManaged !== 'boolean') ||
         links.has(cardId)) throw new Error('人物の関連付けを読み取れません。');
-    links.set(cardId, { personId, previousId, participantAliases });
+    links.set(cardId, { personId, previousId, participantAliases, ...(serverManaged && { serverManaged }) });
   }
   return links;
 }
@@ -498,6 +501,7 @@ let lastRevision = 0;
 export async function saveDraft(
   accountKey: string, id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note: string,
   cardInfo?: CardInfo, serverCardId?: number, photoUploaded?: boolean, personId?: string, participantIds: string[] = [],
+  reservedPersonId?: number,
 ): Promise<SavedRecord> {
   if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('記録IDが不正です。');
   const directory = new Directory(root(accountKey), 'drafts', id);
@@ -506,14 +510,14 @@ export async function saveDraft(
   lastRevision = Math.max(Date.now(), lastRevision + 1, ...previous.map(value => value + 1));
   const revision = String(lastRevision);
   const record = await writeRecord(directory, revision, id, capturedAt, photoUri, audio, note, cardInfo,
-    { serverCardId, photoUploaded, personId, participantIds });
+    { serverCardId, photoUploaded, personId, participantIds, reservedPersonId });
   return { ...record, status: 'draft', storageKey: 'drafts/' + id + '/' + revision };
 }
 
 async function writeRecord(
   directory: Directory, key: string, id: string, capturedAt: Date,
   photoUri: string | null, audio: AudioClip[], note: string, cardInfo: CardInfo | undefined,
-  links: Pick<SavedRecord, 'serverCardId' | 'photoUploaded' | 'personId' | 'participantIds'>,
+  links: Pick<SavedRecord, 'serverCardId' | 'photoUploaded' | 'personId' | 'participantIds' | 'reservedPersonId'>,
 ): Promise<SavedRecord> {
   if (!validParticipants(links.participantIds)) throw new Error('参加者IDが不正です。');
   const participantIds = links.participantIds.filter(person => person !== (links.personId ?? id));

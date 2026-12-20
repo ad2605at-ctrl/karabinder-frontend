@@ -26,7 +26,7 @@ test('registration, drafts, candidates, participant changes and deletion', async
   };
   async function persist(status,key,id,date,photo,clips,note,cardInfo,serverId,...extras) {
     assert.equal(key,'account-a');
-    const [personId,participantIds] = extras.slice(-2);
+    const [personId,participantIds] = extras.slice(status === 'draft' ? 1 : 0);
     const record={version:1,id,capturedAt:date.toISOString(),lastMetOn:'2026-12-08',
       photo:photo?'photo.jpg':null,audio:clips.map((c,i)=>({file:'audio-'+i+'.m4a',durationMillis:c.durationMillis})),
       note,cardInfo,personId,participantIds,status,

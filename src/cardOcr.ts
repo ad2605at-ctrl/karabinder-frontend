@@ -1,5 +1,5 @@
 import { File } from 'expo-file-system';
-import { bearer, request, type Session } from './session';
+import { bearer, personIdOf, request, type Session } from './session';
 import { normalizeIndustry, pendingNamePrefix, type CardInfo } from './cardInfo';
 
 // 画像APIは名刺IDを要求する。作成応答が途切れた場合も登録ごとのUUIDで同じ下書きを探す。
@@ -16,7 +16,7 @@ export async function reserveCard(session: Session, id: string, capturedAt: Date
     body: JSON.stringify({ name, captured_at: capturedAt.toISOString() }),
   });
   if (!Number.isSafeInteger(card.id) || card.id < 1) throw new Error('名刺IDを取得できませんでした。');
-  return card.id as number;
+  return { id: card.id as number, personId: personIdOf(card) };
 }
 
 export async function uploadPhoto(session: Session, cardId: number, uri: string, signal?: AbortSignal) {
@@ -66,8 +66,10 @@ export async function confirmCard(session: Session, cardId: number, info: CardIn
     phone: info.phone.trim() || null, email: info.email.trim() || null,
     industry: info.industry === undefined ? undefined : normalizeIndustry(info.industry) || null,
   };
-  await request(`/cards/${cardId}`, {
+  const confirmed = await request(`/cards/${cardId}`, {
     method: 'PATCH', headers: { ...bearer(session.token), 'Content-Type': 'application/json' },
     body: JSON.stringify(fields),
   });
+  if (confirmed?.id !== undefined && confirmed.id !== cardId) throw new Error('名刺IDが一致しません。');
+  return personIdOf(confirmed);
 }

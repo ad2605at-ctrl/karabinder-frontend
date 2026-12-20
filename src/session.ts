@@ -20,6 +20,37 @@ export class ApiError extends Error {
   }
 }
 
+export function personIdOf(card: { person_id?: unknown }) {
+  const id = card.person_id;
+  if (id === undefined) return;
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) throw new Error('人物IDを読み取れませんでした。');
+  return id;
+}
+
+export type PersonTarget = { personId: number; cardId: number };
+
+// 確認画面で見た追加先の名刺が、別の端末で既に移動していれば追加しない。
+async function checkPersonTarget(session: Session, target: PersonTarget) {
+  const person = await request('/people/' + target.personId, { headers: bearer(session.token) });
+  if (person?.id !== target.personId || !Array.isArray(person.cards) ||
+      !person.cards.some((card: { id: number; person_id: number }) =>
+        card?.id === target.cardId && card.person_id === target.personId)) throw new ApiError(409);
+}
+
+export async function moveServerCard(session: Session, cardId: number, expected: number, target: PersonTarget | null) {
+  if (target) await checkPersonTarget(session, target);
+  const result = await request('/cards/' + cardId + '/person', {
+    method: 'PATCH', headers: { ...bearer(session.token), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_person_id: expected, person_id: target?.personId ?? null }),
+  });
+  if (result?.id !== cardId) throw new Error('名刺IDが一致しません。');
+  const personId = personIdOf(result);
+  if (!personId || (target && personId !== target.personId)) {
+    throw new Error('人物の変更を確認できませんでした。');
+  }
+  return personId;
+}
+
 export function apiUrl() {
   const value = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/+$/, '');
   if (!value || !/^https?:\/\//i.test(value)) {
@@ -369,12 +400,9 @@ export async function loadAccountCards(session: Session): Promise<ContactCard[]>
     if (!Array.isArray(page)) throw new Error('名刺一覧を読み取れませんでした。');
     for (const card of page) {
       if (isPendingName(card.name)) continue;
-      if (card.person_id !== undefined && (!Number.isSafeInteger(card.person_id) || card.person_id < 1)) {
-        throw new Error('人物IDを読み取れませんでした。');
-      }
       cards.push({
         id: 'server-' + card.id, serverCardId: card.id, name: card.name, company: card.company,
-        serverPersonId: card.person_id,
+        serverPersonId: personIdOf(card),
         department: card.department, jobTitle: card.job_title,
         industry: normalizeIndustry(card.industry), tags: cardTags(card.tags),
         email: card.email, phone: card.phone,
