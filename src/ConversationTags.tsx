@@ -1,0 +1,180 @@
+import { useEffect, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { normalizeTag, tagSuggestions, validTag, type Conversation } from './conversations';
+import { loadConversationTags, saveConversationTags } from './records';
+import type { ContactCard } from './sampleCards';
+import { attachCardTag, Unauthorized, type Session } from './session';
+
+export function ConversationTags({ session, expired, card, meeting, cardTags, onAttached, onSaved, saving, setSaving }: {
+  session: Session; expired: () => void; card: ContactCard; meeting: Conversation;
+  cardTags: string[]; onAttached: (name: string) => void;
+  onSaved: (key: string, id: number, names: string[]) => void;
+  saving: boolean; setSaving: (value: boolean) => void;
+}) {
+  const cardKey = card.serverCardId && meeting.id > 0
+    ? 'server-' + card.serverCardId : 'local-' + card.id;
+  const [saved, setSaved] = useState<string[]>();
+  const [draft, setDraft] = useState<string[]>();
+  const [input, setInput] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const busy = useRef(false);
+  const suggestions = tagSuggestions(meeting, card.note);
+
+  useEffect(() => {
+    let active = true;
+    setError('');
+    loadConversationTags(session.accountKey, cardKey, meeting.id).then(tags => {
+      if (active) setSaved(tags);
+    }).catch(() => {
+      if (active) setError('課題タグを読み込めませんでした。');
+    });
+    return () => { active = false; };
+  }, [session.accountKey, cardKey, meeting.id, attempt]);
+
+  function edit(value?: string[]) {
+    setError('');
+    setNotice('');
+    setInput('');
+    setDraft(value);
+  }
+
+  function add() {
+    if (!draft) return;
+    const name = normalizeTag(input);
+    if (!validTag(name)) return setError('タグ名を1〜50文字で入力してください。');
+    if (draft.includes(name)) return setError('同じタグが選択されています。');
+    edit([...draft, name]);
+  }
+
+  async function submit(attach?: string) {
+    if (saving || busy.current) return;
+    if (draft && input.trim()) return setError('入力中のタグを「追加」するか、入力欄を空にしてください。');
+    busy.current = true;
+    setSaving(true);
+    setError('');
+    setNotice('');
+    try {
+      if (attach && card.serverCardId) {
+        await attachCardTag(session, card.serverCardId, attach);
+        onAttached(attach);
+        setNotice('名刺にも追加しました。');
+      } else if (draft) {
+        await saveConversationTags(session.accountKey, cardKey, meeting.id, draft);
+        onSaved(cardKey, meeting.id, draft);
+        setSaved(draft);
+        edit();
+        setNotice('この会話の課題タグを端末に保存しました。');
+      }
+    } catch (reason) {
+      if (reason instanceof Unauthorized) expired();
+      else setError(attach ? '名刺への追加を確認できませんでした。再度お試しください。'
+        : '保存できませんでした。もう一度「タグを保存」を押してください。');
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
+  }
+
+  function choices(names: string[]) {
+    return <View style={styles.wrap}>{names.map(name => {
+      const checked = !!draft?.includes(name);
+      const long = !validTag(name);
+      return <Pressable key={name} disabled={saving} accessibilityRole={long ? 'button' : 'checkbox'}
+        accessibilityState={long ? undefined : { checked }} style={[styles.chip, checked && styles.active]}
+        onPress={() => {
+          if (!draft) return;
+          if (long) {
+            if (input.trim()) return setError('入力中のタグを追加するか、入力欄を空にしてください。');
+            setInput(name);
+            return setError('候補を50文字以内に編集して「追加」を押してください。');
+          }
+          setError('');
+          setDraft(checked ? draft.filter(tag => tag !== name) : [...draft, name]);
+        }}>
+        <Text style={checked ? styles.white : styles.action}>{checked ? '✓ ' : ''}{name}{long ? '（編集）' : ''}</Text>
+      </Pressable>;
+    })}</View>;
+  }
+
+  const cardOptions = cardTags.filter(tag => !suggestions.includes(tag));
+  const custom = [...new Set([...(saved ?? []), ...(draft ?? [])])]
+    .filter(tag => !suggestions.includes(tag) && !cardTags.includes(tag));
+  return <View style={styles.section}>
+    <View style={styles.row}>
+      <Text accessibilityRole="header" style={styles.heading}>課題タグ</Text>
+      {saved && !draft && <Pressable accessibilityRole="button" disabled={saving}
+        style={styles.button} onPress={() => edit(saved)}>
+        <Text style={styles.action}>タグを編集</Text>
+      </Pressable>}
+    </View>
+    {!saved && (error ? <Pressable accessibilityRole="button" style={styles.button}
+      onPress={() => setAttempt(value => value + 1)}><Text style={styles.action}>タグを再読み込み</Text>
+    </Pressable> : <Text style={styles.hint}>読み込み中…</Text>)}
+    {saved && !draft && <>
+      {!saved.length && <Text style={styles.hint}>{suggestions.length
+        ? '候補が' + suggestions.length + '件あります。「タグを編集」で確認できます。'
+        : 'この会話のタグは未設定です。'}</Text>}
+      {saved.map(name => <View style={styles.row} key={name}>
+        <Text style={styles.name}>{name}</Text>
+        {!!card.serverCardId && (cardTags.includes(name)
+          ? <Text style={styles.hint}>名刺に追加済み</Text>
+          : <Pressable accessibilityRole="button" accessibilityLabel={name + 'を名刺にも追加'}
+            disabled={saving} style={styles.button} onPress={() => submit(name)}>
+            <Text style={styles.action}>名刺にも追加</Text>
+          </Pressable>)}
+      </View>)}
+      {!!saved.length && <Text style={styles.hint}>{card.serverCardId
+        ? '会話ごとの選択はこの端末に保存します。名刺にも追加すると、サーバーでこの名刺の全会話に共通のタグになります。'
+        : 'この端末に保存したタグです。'}</Text>}
+    </>}
+    {draft && <>
+      <Text style={styles.hint}>候補をタップして選択・解除します。選択内容はこの端末の会話ごとに保存します。</Text>
+      {!!suggestions.length && choices(suggestions)}
+      {!!cardOptions.length && <>
+        <Text style={styles.hint}>この名刺のタグ（全会話共通）</Text>
+        {choices(cardOptions)}
+      </>}
+      {!suggestions.length && !cardOptions.length && <Text style={styles.hint}>候補がありません。手入力で追加できます。</Text>}
+      {!!custom.length && choices(custom)}
+      <View style={styles.row}>
+        <TextInput accessibilityLabel="課題タグ名" placeholder="例　二重入力" placeholderTextColor="#4f655a"
+          style={styles.input} value={input} editable={!saving} autoCapitalize="none"
+          onChangeText={value => { setInput(value); setError(''); }} onSubmitEditing={add} />
+        <Pressable accessibilityRole="button" disabled={saving} style={styles.button} onPress={add}>
+          <Text style={styles.action}>追加</Text>
+        </Pressable>
+      </View>
+      {!!cardTags.length && <Text style={styles.hint}>会話から外しても名刺の共通タグは残ります。</Text>}
+      <View style={styles.wrap}>
+        <Pressable accessibilityRole="button" disabled={saving} style={styles.button} onPress={() => edit()}>
+          <Text style={styles.action}>編集をやめる</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" disabled={saving} style={[styles.chip, styles.active]} onPress={() => submit()}>
+          <Text style={styles.white}>タグを保存</Text>
+        </Pressable>
+      </View>
+    </>}
+    {!!notice && <Text accessibilityLiveRegion="polite" style={styles.hint}>{notice}</Text>}
+    {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+  </View>;
+}
+
+const styles = StyleSheet.create({
+  section: { gap: 8, paddingBottom: 8 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 10, justifyContent: 'space-between' },
+  wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  heading: { fontSize: 18, color: '#172f28', fontWeight: '600' },
+  name: { flex: 1, fontSize: 17, color: '#172f28' },
+  hint: { fontSize: 15, lineHeight: 22, color: '#4f655a' },
+  button: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 8 },
+  chip: { minHeight: 44, maxWidth: '100%', justifyContent: 'center', paddingHorizontal: 14,
+    paddingVertical: 8, borderRadius: 22, borderWidth: 1, borderColor: '#205c4a' },
+  active: { backgroundColor: '#205c4a' },
+  action: { color: '#205c4a', fontSize: 16, fontWeight: '600' },
+  white: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  input: { flex: 1, minHeight: 48, paddingHorizontal: 12, fontSize: 17, color: '#172f28',
+    backgroundColor: '#fff', borderRadius: 8, borderWidth: 1, borderColor: '#85988a' },
+  error: { color: '#96342b', fontSize: 15 },
+});

@@ -20,11 +20,66 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const env = { EXPO_PUBLIC_API_URL: 'https://api.example.test' };
   const password = 'テスト +&=pass';
   let offline = false, rejectMe = false, rejectCards = false;
+  let industry = '製造';
+  const server = {id: 4, name: '過去の氏名', company: '以前の会社', phone:'03-0000-0000', created_at: '2026-11-01T08:00:00Z'};
+  const conversations = [
+    {id: 21, card_id: 4, met_at: '2026-11-01T08:00:00Z', event_name: '展示会', summary: '初回の要約',
+      audio_url:'/conversations/21/audio', pain_points:['二重入力', '二重入力', '在庫不足']},
+    {id: 22, card_id: 4, met_at: '2026-10-10T08:00:00Z', summary: '他の要約'},
+  ];
+  const notes = [{id:31, card_id:4, body:'初回のメモ'}, {id:32, card_id:4, body:'別のメモ'}];
+  const linked = {id:2, name:'確定済み', created_at:'2026-12-10T09:00:00Z'};
+  let dropResponse = false;
+  let conversationPosts = 0;
+  const edits = [];
+  const conversationTags = new Map();
+  const personLinks = new Map();
+  let linkFailure, linkWrites = 0;
+  const cardTags = [{id:1,name:'名刺の候補',source:'auto'}];
+  let failTagSave = false;
   const scopeReads = [];
   const modules = new Map();
-  const native = { StyleSheet: {create: value => value}, AppState: {addEventListener: () => ({remove() {}})} };
+  const stateListeners = new Set();
+  const native = { StyleSheet: {create: value => value}, AppState: {addEventListener: (_, fn) => {
+    stateListeners.add(fn);
+    return { remove: () => stateListeners.delete(fn) };
+  }} };
+  const players = [], files = [], reads = [];
+  let delayTranscript, delayAudio, invalidCard = false;
+  const audio = {
+    setAudioModeAsync: async () => {},
+    createAudioPlayer(uri) {
+      const player = {
+        uri, released:false, playing:false,
+        addListener(_, listener) { this.emit = listener; return {remove() {}}; },
+        play() { this.playing = true; this.emit({playing:true, isLoaded:true, currentTime:1, duration:6}); },
+        pause() { this.playing = false; this.emit({playing:false, isLoaded:true, currentTime:2, duration:6}); },
+        release() { assert(!this.released); this.released = true; },
+      };
+      players.push(player);
+      return player;
+    },
+  };
+  const exportsShared = [];
+  const mailRequests = [], clipboard = [];
+  let mailStatus = 200, waitForMail, invalidMail = false, failCopy = false;
+  let shareAction = 'dismissedAction', exportStatus = 200;
+  native.Platform = {OS:'ios'};
+  native.Share = {dismissedAction:'dismissedAction', share:async ({url}) => {
+    const file = files.findLast(item => item.uri === url && item.exists);
+    exportsShared.push(file.csv);
+    if (shareAction === 'error') throw Error();
+    return {action:shareAction};
+  }};
+  class CacheFile {
+    constructor(dir, name) { this.uri = dir + name; files.push(this); }
+    create() { this.exists = true; }
+    async write(csv) { await Promise.resolve(); this.csv = csv; }
+    delete() { this.exists = false; }
+    writableStream() { return new WritableStream({write: bytes => { this.size = bytes.length; }}); }
+  }
   for (const name of ['Text', 'TextInput', 'Pressable', 'ScrollView', 'View', 'StatusBar', 'FlatList', 'Modal', 'Image']) native[name] = name;
-  const reply = (status, data) => ({status, ok: status === 200, json: async () => data});
+  const reply = (status, data) => ({status, ok: status >= 200 && status < 300, json: async () => data});
   async function fetchApi(url, options) {
     const {pathname, searchParams} = new URL(url);
     if (offline) throw new TypeError('offline');
@@ -40,24 +95,97 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     const header = options.headers.Authorization;
     assert(['Bearer test-a', 'Bearer test-b'].includes(header));
     const who = header.slice(-1);
+    if (pathname.endsWith('/draft-message')) {
+      assert.equal(options.method, 'POST');
+      assert.equal(options.headers['Content-Type'], 'application/json');
+      assert.equal(who, 'a');
+      mailRequests.push({pathname, payload:JSON.parse(options.body), signal:options.signal});
+      if (waitForMail) await waitForMail;
+      return reply(mailStatus, {subject:invalidMail ? '' : '面談のお礼', body:'ご担当者様\nありがとうございました。'});
+    }
+    if (pathname === '/exports/cards.csv') {
+      assert.equal(who, 'a');
+      assert.equal(options.headers.Accept,'text/csv');
+      return new Response('\uFEFFID,氏名,会社名,部署,役職,業界,電話番号,メールアドレス,最後に会った日時,最新の会話の要約\r\n' +
+        '4,過去の氏名,以前の会社,営業部,部長,製造,0123,test@example.com,2026-11-01 17:00,初回の要約\r\n' +
+        '9,過去の氏名,以前の会社,,,,,,2026-11-01 17:00,選択していない会話\r\n',
+        {status:exportStatus,headers:{'Content-Type':'text/csv; charset=utf-8'}});
+    }
+    if (pathname.startsWith('/conversations/') && !options.method) {
+      reads.push({url, signal: options.signal});
+      if (pathname === '/conversations/21/audio') {
+        if (delayAudio) await delayAudio;
+        return new Response('test', {headers:{'Content-Type':'audio/wav'}});
+      }
+      if (delayTranscript) await delayTranscript;
+      const id = Number(pathname.split('/').pop());
+      return reply(200, {id, card_id:invalidCard ? 3 : 4, transcript:id === 21 ? '展示会の原文' : null});
+    }
     if (pathname === '/users/me') return rejectMe ? reply(401) : reply(200, {id: who === 'a' ? 1 : 2, email: who + '@example.test'});
+    if (pathname === '/cards/2') {
+      if (options.method === 'PATCH') {
+        const changes = JSON.parse(options.body);
+        edits.push(changes);
+        Object.assign(linked, changes);
+      }
+      return reply(200, {...linked, conversations:[], notes:[]});
+    }
+    if (pathname === '/cards/4/tags') {
+      assert.equal(options.method,'POST');
+      assert.equal(who,'a');
+      const {name} = JSON.parse(options.body);
+      const attached = cardTags.find(tag => tag.name === name);
+      if (attached) return reply(200,attached);
+      const tag = {id:cardTags.length+1,name,source:'manual'};
+      cardTags.push(tag);
+      if (dropResponse) throw new TypeError('connection lost');
+      return reply(201,tag);
+    }
     if (pathname === '/cards/4') {
       assert.equal(who, 'a');
-      return reply(200, {id: 4, conversations: [{id: 21, met_at: '2026-11-01T08:00:00Z', summary: '初回の要約'}],
-        notes: [{id: 31, body: '初回のメモ'}]});
+      if (options.method === 'PATCH') {
+        const body = JSON.parse(options.body);
+        edits.push(body);
+        if ('industry' in body) industry = body.industry;
+        Object.assign(server, body);
+        return reply(200, {...server, industry});
+      }
+      return reply(200, structuredClone({...server, industry, conversations, notes, tags:cardTags}));
+    }
+    if (pathname === '/cards/4/conversations') {
+      assert.equal(who,'a');
+      if (options.method !== 'POST') return reply(200, structuredClone(conversations));
+      const body = JSON.parse(options.body);
+      assert.deepEqual(Object.keys(body).sort(), ['event_name','met_at','summary']);
+      const added = {id:100 + ++conversationPosts, card_id:4, ...body};
+      conversations.unshift(added);
+      if (dropResponse) throw new TypeError('connection lost');
+      return reply(201, structuredClone(added));
+    }
+    if (pathname === '/conversations/21' || pathname === '/notes/32') {
+      assert.equal(options.method, 'PATCH');
+      assert.equal(who, 'a');
+      const body = JSON.parse(options.body);
+      edits.push(body);
+      const target = pathname === '/notes/32' ? notes[1] : conversations[0];
+      Object.assign(target, body);
+      if (dropResponse) throw new TypeError('connection lost');
+      return reply(200, {...target});
     }
     assert.equal(pathname, '/cards');
     assert.equal(searchParams.get('limit'), '100');
     if (rejectCards) return reply(401);
     return reply(200, [
-      {id: 1, name: who + '-server', company: null, created_at: '2026-12-10T09:00:00Z'},
-      {id: 2, name: '確定済み', created_at: '2026-12-10T09:00:00Z'},
+      {id: 1, name: who + '-server', company: null, created_at: '2026-12-10T09:00:00Z',
+        industry:'建設',tags:[{name:'名刺の候補'}]},
+      {...linked, name: who === 'a' ? linked.name : '確定済み'},
       {id: 3, name: '読み取り下書き-12345678-1234-1234-1234-123456789abc', created_at: '2026-12-10T09:00:00Z'},
-      ...(who === 'a' ? [{id: 4, name: '過去の氏名', company: '以前の会社', created_at: '2026-11-01T08:00:00Z'}] : []),
+      ...(who === 'a' ? [{...server,industry,tags:structuredClone(cardTags),last_met_at:conversations[0].met_at}] : []),
     ]);
   }
 
   function load(file) {
+    file = path.normalize(file);
     if (modules.has(file)) return modules.get(file);
     const output = {};
     modules.set(file, output);
@@ -65,25 +193,83 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX},
     }).outputText;
     function resolve(name) {
+      if (name === 'expo-sharing') return {};
+      if (name === 'expo-clipboard') return {setStringAsync:async text => {
+        if (failCopy) return false;
+        clipboard.push(text);
+        return true;
+      }};
+      if (name === 'csv-parse/browser/esm/sync') return require(name);
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
       if (name === 'expo-secure-store') return store;
-      if (name === 'expo-crypto') return {CryptoDigestAlgorithm: {SHA256: 'sha256'},
+      if (name === 'expo-audio') return audio;
+      if (name === 'expo-file-system') return {File:CacheFile, Paths:{cache:'cache/'}};
+      if (name === 'expo/fetch') return {fetch:fetchApi};
+      if (name === 'expo-crypto') return {randomUUID:() => 'uuid', CryptoDigestAlgorithm: {SHA256: 'sha256'},
         digestStringAsync: async (algorithm, value) => createHash(algorithm).update(value).digest('hex')};
       if (name === 'react-native') return native;
       if (name === 'react-native-safe-area-context') return {SafeAreaView: 'SafeAreaView', SafeAreaProvider: 'SafeAreaProvider'};
-      if (name.endsWith('/records')) return {loadRecords: async key => {
+      if (name.endsWith('/records')) return {
+        PersonLinksChanged: class extends Error {},
+        loadPersonLinks: async account => personLinks.get(account) ?? new Map(),
+        savePersonLink: async (account,id,link,expected) => {
+          linkWrites++;
+          if (linkFailure) throw linkFailure;
+          const next = new Map(expected).set(id, link);
+          personLinks.set(account, next);
+          return next;
+        },
+        loadTagIndex: async account => {
+          const tags = new Map();
+          for (const [key,names] of conversationTags) {
+            const [owner,card,id] = key.split('/');
+            if (owner !== account) continue;
+            if (!tags.has(card)) tags.set(card,new Map());
+            tags.get(card).set(Number(id),names);
+          }
+          return tags;
+        },
+        loadConversationTags: async (account,card,id) => conversationTags.get([account,card,id].join('/')) ?? [],
+        saveConversationTags: async (account,card,id,names) => {
+          if (failTagSave) throw Error();
+          conversationTags.set([account,card,id].join('/'),names);
+        },
+        savedMediaUri: (key, record, file) => 'file:///' + record.id + '/' + file,
+        updateLocalRecord: async (key, id, edit) => {
+          assert(key.endsWith('-1'));
+          if (id === 'linked') {
+            assert.equal(edit.kind,'note');
+            return {id, serverCardId:2, lastMetOn:'2026-12-10', note:edit.text,
+              cardInfo:{name:'確定済み',company:''}};
+          }
+          assert.equal(id, 'second');
+          if (edit.kind === 'conversation') return {
+            id,personId:'server-4',lastMetOn:'2026-12-14',note:'端末の追記',
+            cardInfo:{name:'現在の氏名',company:'新会社'}, conversations:[{...edit.value,id:1}],
+          };
+          return {id, personId:'server-4', lastMetOn:'2026-12-14', note:edit.text,
+            cardInfo:{name:'現在の氏名', company:'新会社', industry:'教育'}};
+        },
+        updateLocalIndustry: async (key, id, value) => {
+          assert(key.endsWith('-1'));
+          assert.equal(id, 'second');
+          return {id, personId: 'server-4', lastMetOn: '2026-12-14', note: '再会のメモ',
+            cardInfo: {name: '現在の氏名', company: '新会社', industry: value}};
+        },
+        loadRecords: async key => {
         scopeReads.push(key);
         return {records: [
           {id: 'local', lastMetOn: '2026-12-10', note: key.endsWith('-1') ? 'Aの記録' : 'Bの記録'},
           {id: 'linked', serverCardId: 2, lastMetOn: '2026-12-10', cardInfo: {name: '確定済み', company: ''}},
           ...(key.endsWith('-1') ? [{id: 'second', personId: 'server-4', lastMetOn: '2026-12-14', note: '再会のメモ',
+            audio: ['one.m4a','two.m4a'].map(file => ({file,durationMillis:6000})),
             cardInfo: {name: '現在の氏名', company: '新会社'}}] : []),
         ], unreadable: 0};
       }};
       if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
-      return load(relative + (/AccountGate|CardDetailScreen|ParticipantPicker/.test(name) ? '.tsx' : '.ts'));
+      return load(relative + (/AccountGate|CardDetailScreen|CardFilterScreen|MailDraftScreen|PersonLinkScreen|ParticipantPicker|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|ConversationTags|Recordings|ExportScreen/.test(name) ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
       URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});
@@ -103,6 +289,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   t.after(async () => { if (ui) await act(async () => ui.unmount()); });
   const hasText = value => ui.root.findAllByType('Text').some(node => node.children.includes(value));
   const cards = () => ui.root.findByType('FlatList').props.data;
+  const input = label => ui.root.findByProps({accessibilityLabel:label}).props;
+  const type = (label, text) => act(async () => { input(label).onChangeText(text); });
   async function press(label) {
     const button = ui.root.findAllByType('Pressable').find(node => node.findAllByType('Text').some(text => text.children.includes(label)));
     assert(button && !button.props.disabled, label);
@@ -126,6 +314,169 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   assert.equal(cards().filter(card => card.name === '確定済み').length, 1);
   assert(!cards().some(card => card.name.startsWith('読み取り下書き-')));
   assert(cards().some(card => card.note === 'Aの記録'));
+  await t.test('move only the displayed card, cancel, retry, restore after restart and rejoin after a name change', async () => {
+    async function open(id) {
+      const item = cards().find(card => card.id === id);
+      const row = ui.root.findByType('FlatList').props.renderItem({item});
+      await act(async () => row.props.onPress());
+    }
+    await open('server-4');
+    await press('開く');
+    await press('人物の整理');
+    assert(hasText('以前の会社'));
+    await press('この名刺を別人に分ける');
+    await press('キャンセル');
+    assert.equal(linkWrites,0);
+    await press('この名刺を別人に分ける');
+    linkFailure = Error('disk full');
+    await press('分ける');
+    assert(hasText('変更を保存できませんでした。内容を確認してもう一度お試しください。'));
+    assert.equal(cards().find(c=>c.id==='server-4').history.length,2);
+    linkFailure = undefined;
+    const confirm = ui.root.findAllByType('Pressable').find(b => b.findAllByType('Text')
+      .some(text => text.children.includes('分ける'))).props.onPress;
+    await act(async () => { await Promise.all([confirm(),confirm()]); });
+    assert.equal(linkWrites,2);
+    assert(hasText('名刺を別人に分けました'));
+    await restart();
+    assert.equal(cards().find(c=>c.id==='server-4').history[0].note,'再会のメモ');
+    const detached = cards().find(c=>c.history?.[0].serverCardId===4);
+    assert.equal(detached.history.length,1);
+    assert.notEqual(detached.id,'server-4');
+    await open(detached.id);
+    await press('人物の整理');
+    assert(!hasText('この名刺を別人に分ける'));
+    assert(hasText('変更前の人物'));
+    await press('この人物に追加');
+    await press('キャンセル');
+    assert.equal(linkWrites,2);
+    await press('この人物に追加');
+    await press('追加する');
+    assert(hasText('この人物に名刺を追加しました'));
+    assert.equal(cards().find(c=>c.id==='server-4').history.length,2);
+    assert.equal(edits.length,0);
+    const {ApiError} = load('src/session.ts');
+    for (const status of [404,409]) {
+      await open('server-4');
+      await press('人物の整理');
+      await press('この名刺を別人に分ける');
+      linkFailure = new ApiError(status);
+      await press('分ける');
+      assert(hasText(status === 404 ? '名刺または追加先が見つかりません。' :
+        '人物の情報が変わりました。一覧を読み直して選び直してください。'));
+      assert(!hasText('分ける'));
+      await press('一覧を再読み込み');
+      assert.equal(cards().find(c=>c.id==='server-4').history.length,2);
+    }
+    linkFailure = undefined;
+    personLinks.clear();
+    await restart();
+  });
+  await t.test('person_id on linked OCR cards and legacy local groups coexist', async () => {
+    linked.person_id = 101;
+    server.person_id = 102;
+    await restart();
+    assert.equal(cards().find(c=>c.id==='person-101').history[0].id,'linked');
+    assert.equal(cards().find(c=>c.id==='person-101').history[0].serverPersonId,101);
+    assert.equal(cards().find(c=>c.id==='server-4').history.length,2);
+    // 既存の端末内の所属はサーバーの値で上書きしない。
+    delete server.person_id;
+    delete linked.person_id;
+    await restart();
+  });
+  await t.test('a confirmed namesake can join an existing group without moving the other cards', async () => {
+    await press('＋ 登録');
+    const registration = ui.root.findByType('RegistrationScreen').props;
+    const record = {id:'new-19',lastMetOn:'2026-12-20',note:'本人確認',cardInfo:{name:'現在の氏名',company:'会社C'}};
+    await act(async () => registration.onDone(record));
+    const open = async id => {
+      const item = cards().find(c=>c.id===id);
+      const row = ui.root.findByType('FlatList').props.renderItem({item});
+      await act(async () => row.props.onPress());
+      await press('人物の整理');
+    };
+    await open(record.id);
+    assert(hasText('新会社'));
+    await press('この人物に追加');
+    await press('追加する');
+    const group = () => cards().find(c=>c.id==='server-4');
+    assert.equal(group().history.length,3);
+    assert.equal(group().history[0].note,'本人確認');
+    await open('server-4');
+    await press('この名刺を別人に分ける');
+    await press('分ける');
+    assert.deepEqual(Array.from(group().history,c=>c.id),['second','server-4']);
+    assert(cards().some(c=>c.history?.length===1 && c.note==='本人確認'));
+    personLinks.clear();
+    await restart();
+  });
+  await t.test('filters combine industry, common tags, history and the existing keyword on one card', async () => {
+    const all = cards().length;
+    await press('絞込');
+    await press('名刺の候補');
+    await press('適用する');
+    assert.equal(cards().length,2);
+    assert(cards().every(card => !card.isSample && !card.isDraft));
+    await press('絞込');
+    await press('製造');
+    await type('開始日','2026/02/30');
+    await press('適用する');
+    assert(hasText('日付は2026/12/01または20261201の形式で入力してください。'));
+    await type('開始日','20261011');
+    await type('終了日','20261010');
+    await press('適用する');
+    assert(hasText('終了日は開始日以降にしてください。'));
+    await type('開始日','２０２６１０１０');
+    offline = true;
+    await press('適用する');
+    assert(hasText('会話履歴を確認できませんでした。接続を確認して再度適用してください。'));
+    assert.equal(cards().length,2);
+    offline = false;
+    await press('適用する');
+    assert.equal(cards().length,1);
+    assert.equal(cards()[0].lastMetOn,'2026-10-10');
+    assert.equal(cards()[0].company,'以前の会社');
+    await type('氏名・会社名で検索','新会社');
+    assert.equal(cards().length,0);
+    assert.equal(ui.root.findByType('FlatList').props.ListEmptyComponent.props.children,'条件に一致する名刺がありません');
+    await type('氏名・会社名で検索','以前の会社');
+    const row = ui.root.findByType('FlatList').props.renderItem({item:cards()[0],index:0});
+    await act(async () => row.props.onPress());
+    assert(hasText('過去の氏名') && hasText('他の要約') && !hasText('初回の要約'));
+    await press('戻る');
+    await press('絞込');
+    await press('条件をクリア');
+    await press('キャンセル');
+    assert(hasText('絞込解除'));
+    await press('絞込解除');
+    assert.equal(input('氏名・会社名で検索').value,'以前の会社');
+    await type('氏名・会社名で検索','');
+    assert.equal(cards().length,all);
+  });
+  await t.test('a conversation tag must occur on the selected day and not on another meeting', async () => {
+    const account=scopeReads.at(-1);
+    conversationTags.set(account+'/server-4/22',['IT']);
+    conversationTags.set(account+'/local-local/0',['IT']);
+    await press('絞込');
+    await type('課題タグで絞り込む',' ＩＴ ');
+    await press('適用する');
+    assert.equal(cards().length,2);
+    await press('絞込');
+    await type('開始日','20261101');
+    await type('終了日','20261101');
+    await press('適用する');
+    assert.equal(cards().length,0);
+    await press('絞込');
+    await type('終了日','');
+    await press('適用する');
+    assert.equal(cards().length,1);
+    assert.equal(cards()[0].id,'local');
+    await press('絞込');
+    await press('条件をクリア');
+    await press('適用する');
+    assert(!hasText('絞込解除'));
+    conversationTags.clear();
+  });
   assert(![...secure.values()].join('').includes(password));
   await t.test('saving a linked draft reveals it above same-day cards and opens the correct draft', async () => {
     const search = () => ui.root.findByProps({accessibilityLabel: '氏名・会社名で検索'}).props;
@@ -164,12 +515,505 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const row = ui.root.findByType('FlatList').props.renderItem({item: group});
   await act(async () => { row.props.onPress(); });
   assert(hasText('再会のメモ'));
+  await t.test('a local registration never sends a draft request', async () => {
+    await press('その他の操作');
+    assert(hasText('メールの下書きは、サーバーに保存した名刺の会話で作成できます。'));
+    assert(!hasText('フォローメールの下書き'));
+    assert.equal(mailRequests.length,0);
+  });
+  await t.test('manual tags work without suggestions, including retry and cancellation', async () => {
+    await press('タグを編集');
+    assert(hasText('候補がありません。手入力で追加できます。'));
+    await type('課題タグ名',' ＶＩＰ ');
+    await press('追加');
+    await type('課題タグ名','VIP');
+    await press('追加');
+    assert(hasText('同じタグが選択されています。'));
+    await type('課題タグ名','');
+    failTagSave = true;
+    await press('タグを保存');
+    assert(hasText('保存できませんでした。もう一度「タグを保存」を押してください。'));
+    failTagSave = false;
+    await press('タグを保存');
+    assert(hasText('VIP') && !hasText('名刺にも追加'));
+    await press('タグを編集');
+    await press('VIP');
+    await press('編集をやめる');
+    assert(hasText('VIP'));
+  });
+  await t.test('registration clips play one at a time, pause, resume and stop on leaving', async () => {
+    await press('メモ');
+    assert(!hasText('再会のメモ'));
+    await press('メモ');
+    await press('文字起こし原文');
+    assert(hasText('文字起こしは未生成です。'));
+    await press('録音');
+    await press('再生');
+    assert.equal(players[0].uri, 'file:///second/one.m4a');
+    await press('一時停止');
+    assert(!players[0].playing);
+    await press('再開');
+    assert(players[0].playing);
+    await press('再生');
+    assert(players[0].released && !players[0].playing);
+    assert.equal(players[1].uri, 'file:///second/two.m4a');
+    await act(async () => { for (const notify of stateListeners) notify('background'); });
+    assert(players[1].released && !players[1].playing);
+    await press('再生');
+    await press('録音');
+    assert(players[2].released && !players[2].playing);
+    assert.equal(reads.length, 0);
+  });
+  await t.test('local industry saves to the displayed card, not the person ID', async () => {
+    await press('業界を変更');
+    await press('教育');
+    await press('業界を保存');
+    assert(hasText('教育'));
+    assert.equal(edits.length, 0);
+  });
   await press('開く');
   assert(hasText('初回のメモ') && hasText('初回の要約'));
   assert(!hasText('再会のメモ'));
+  await t.test('draft the selected conversation only, edit and copy without saving or sending', async () => {
+    await press('他の要約');
+    await press('その他の操作');
+    await press('フォローメールの下書き');
+    assert(hasText('他の要約') && !hasText('初回の要約'));
+    assert.equal(mailRequests.length,0);
+    await press('下書きを作成');
+    assert.equal(mailRequests[0].pathname,'/conversations/22/draft-message');
+    assert.deepEqual(mailRequests[0].payload,{purpose:'thanks'});
+    assert.equal(input('メールの件名').value,'面談のお礼');
+    assert.equal(input('メールの本文').value,'ご担当者様\nありがとうございました。');
+    await type('メールの件名','編集後の件名');
+    await type('メールの本文','編集後\nの本文');
+    await press('件名をコピー');
+    assert(hasText('件名をコピーしました。'));
+    failCopy = true;
+    await press('本文をコピー');
+    assert(hasText('コピーできませんでした。入力欄を長押ししてコピーしてください。'));
+    failCopy = false;
+    await press('本文をコピー');
+    assert.deepEqual(clipboard,['編集後の件名','編集後\nの本文']);
+    assert.equal(conversations[1].summary,'他の要約');
+    assert.equal(edits.length,0);
+    await press('詳細に戻る');
+    assert(hasText('他の要約'));
+    await press('展示会');
+  });
+  await t.test('handle model failure, missing summary and invalid response with purpose-preserving retry', async () => {
+    await press('その他の操作');
+    await press('フォローメールの下書き');
+    await press('打ち合わせの依頼');
+    mailStatus = 503;
+    await press('下書きを作成');
+    assert(hasText('メールを生成できませんでした。時間をおいて再試行してください。'));
+    mailStatus = 404;
+    await press('再試行');
+    assert(hasText('会話または要約が見つかりません。詳細を開き直して確認してください。'));
+    mailStatus = 200;
+    invalidMail = true;
+    await press('再試行');
+    assert(hasText('再試行') && !hasText('本文をコピー'));
+    invalidMail = false;
+    await press('再試行');
+    assert.equal(mailRequests.length,5);
+    for (const req of mailRequests.slice(1)) {
+      assert.equal(req.pathname,'/conversations/21/draft-message');
+      assert.deepEqual(req.payload,{purpose:'meeting'});
+    }
+    assert.equal(input('メールの件名').value,'面談のお礼');
+    await press('下書きを破棄して目的を選び直す');
+    await press('資料の送付');
+    await press('下書きを作成');
+    assert.deepEqual(mailRequests.at(-1).payload,{purpose:'material'});
+    await press('詳細に戻る');
+  });
+  await t.test('double taps, cancellation and leaving do not leak a draft to another meeting', async () => {
+    await press('その他の操作');
+    await press('フォローメールの下書き');
+    let finish;
+    waitForMail = new Promise(resolve => { finish = resolve; });
+    const start = ui.root.findAllByType('Pressable').find(node =>
+      node.findAllByType('Text').some(text => text.children.includes('下書きを作成'))).props.onPress;
+    const before = mailRequests.length;
+    await act(async () => { void start(); void start(); });
+    assert.equal(mailRequests.length,before+1);
+    assert(hasText('生成中… 1分以上かかる場合があります。'));
+    await press('待機をやめる');
+    assert(mailRequests.at(-1).signal.aborted && hasText('下書きを作成'));
+    await act(async () => { void start(); });
+    await press('詳細に戻る');
+    assert(mailRequests.at(-1).signal.aborted);
+    await press('他の要約');
+    await act(async () => { finish(); });
+    waitForMail = undefined;
+    assert(!hasText('本文をコピー') && hasText('他の要約'));
+    await press('展示会');
+  });
+  await t.test('per-meeting tags stay separate from card tags and survive a lost POST response', async () => {
+    assert(!hasText('VIP'));
+    await press('タグを編集');
+    assert(hasText('名刺の候補') && hasText('二重入力'));
+    await press('二重入力');
+    await press('在庫不足');
+    await press('在庫不足');
+    await press('タグを保存');
+    assert(hasText('二重入力') && !hasText('在庫不足'));
+    assert.equal(cardTags.length,1);
+    await press('他の要約');
+    assert(!hasText('二重入力'));
+    await press('展示会');
+    assert(hasText('二重入力'));
+    dropResponse = true;
+    await press('名刺にも追加');
+    assert(hasText('名刺への追加を確認できませんでした。再度お試しください。'));
+    dropResponse = false;
+    await press('名刺にも追加');
+    assert(hasText('名刺に追加済み'));
+    assert.equal(cardTags.length,2);
+    await press('タグを編集');
+    await press('二重入力');
+    await press('タグを保存');
+    assert(!hasText('二重入力'));
+    assert.equal(cardTags.length,2);
+    await press('他の要約');
+    await press('タグを編集');
+    assert(hasText('二重入力'));
+    assert(!hasText('在庫不足'));
+    await press('編集をやめる');
+    await press('展示会');
+  });
+  await t.test('transcript is lazy, checks the card and ignores responses after switching', async () => {
+    assert.equal(reads.length, 0);
+    invalidCard = true;
+    await press('文字起こし原文');
+    assert(!hasText('展示会の原文'));
+    invalidCard = false;
+    await press('原文を取得できませんでした。再読み込み');
+    assert(hasText('展示会の原文'));
+    await press('文字起こし原文');
+    assert(!hasText('展示会の原文'));
+    let done;
+    delayTranscript = new Promise(resolve => { done = resolve; });
+    await press('文字起こし原文');
+    assert(hasText('原文を読み込み中…'));
+    await press('他の要約');
+    assert(reads.at(-1).signal.aborted);
+    await act(async () => { done(); });
+    delayTranscript = null;
+    await press('文字起こし原文');
+    assert(hasText('文字起こしは未生成です。') && !hasText('展示会の原文'));
+    await press('録音');
+    assert(hasText('録音はありません。'));
+    await press('展示会');
+  });
+  await t.test('remote audio loads on play, cancels pending work, clears cache and retries', async () => {
+    let done;
+    delayAudio = new Promise(resolve => { done = resolve; });
+    await press('録音');
+    assert.equal(files.length, 0);
+    await press('再生');
+    assert.equal(reads.at(-1).url, env.EXPO_PUBLIC_API_URL + '/conversations/21/audio');
+    await press('他の要約');
+    assert(reads.at(-1).signal.aborted);
+    await act(async () => { done(); });
+    delayAudio = null;
+    assert.equal(files.length, 0);
+    await press('展示会');
+    await press('録音');
+    await press('再生');
+    assert.equal(players.at(-1).uri,'cache/playback-uuid.wav');
+    assert(files.at(-1).exists);
+    await act(async () => players.at(-1).emit({error:'decode failed'}));
+    assert(!files.at(-1).exists && players.at(-1).released);
+    await press('再生');
+    await act(async () => players.at(-1).emit({didJustFinish:true}));
+    assert(!files.at(-1).exists && players.at(-1).released);
+    await press('再生');
+    await press('他の要約');
+    assert(!files.at(-1).exists && players.at(-1).released && !players.at(-1).playing);
+    await press('展示会');
+  });
+  await t.test('industry changes only the selected server card, supports cancel, retry and clearing', async () => {
+    assert(hasText('製造'));
+    await press('業界を変更');
+    await press('金融・保険');
+    await press('キャンセル');
+    assert(hasText('製造'));
+    assert.equal(edits.length, 0);
+    await press('業界を変更');
+    await press('IT・通信');
+    offline = true;
+    await press('業界を保存');
+    assert(hasText('業界を保存できませんでした。もう一度「業界を保存」を押してください。'));
+    assert.equal(ui.root.findByProps({accessibilityLabel:'業界名'}).props.value, 'IT・通信');
+    offline = false;
+    await press('業界を保存');
+    assert.deepEqual(edits, [{industry: 'IT・通信'}]);
+    assert(hasText('IT・通信') && hasText('初回の要約'));
+    await press('開く');
+    assert(hasText('教育'));
+    await press('開く');
+    assert(hasText('IT・通信'));
+    await press('業界を変更');
+    await press('未設定');
+    await press('業界を保存');
+    assert.deepEqual(edits.at(-1), {industry: null});
+    assert(hasText('未設定'));
+  });
+  await t.test('edit only changed card fields, preserve newer values, cancel and retry offline', async () => {
+    await press('編集');
+    await press('名刺情報');
+    await type('氏名', 'キャンセル');
+    await press('キャンセル');
+    assert(hasText('過去の氏名'));
+    await press('編集');
+    await press('名刺情報');
+    await type('氏名', '  ');
+    await press('保存');
+    assert(hasText('氏名を入力してください。'));
+    await type('氏名', '訂正した氏名');
+    await type('電話番号', '');
+    server.company = '他端末から変更';
+    offline = true;
+    await press('保存');
+    assert.equal(input('氏名').value,'訂正した氏名');
+    offline = false;
+    await press('保存');
+    assert.deepEqual(edits.at(-1), {name:'訂正した氏名',phone:null});
+    assert(hasText('変更を保存しました') && hasText('他端末から変更'));
+    assert.equal(cards().find(c => c.id === 'server-4').history[1].name,'訂正した氏名');
+  });
+  await t.test('summary sends no transcript, lost response retries without a second write', async () => {
+    const count = edits.length;
+    await press('編集');
+    await press('会話の要約 1　' + load('src/conversations.ts').conversationDate(conversations[0].met_at) + ' 展示会');
+    await type('会話の要約','更新した要約');
+    dropResponse = true;
+    await press('保存');
+    assert.equal(input('会話の要約').value,'更新した要約');
+    dropResponse = false;
+    await press('保存');
+    assert.deepEqual(edits.slice(count),[{summary:'更新した要約'}]);
+    assert(hasText('更新した要約') && hasText('他の要約'));
+  });
+  await t.test('changing a specific note keeps sibling notes and detects a concurrent edit', async () => {
+    await press('編集');
+    await press('名刺のメモ 2');
+    await type('名刺のメモ','   ');
+    await press('保存');
+    assert(hasText('名刺のメモを入力してください。'));
+    await type('名刺のメモ','追記あり');
+    await press('保存');
+    assert.deepEqual(edits.at(-1), {body:'追記あり'});
+    assert(hasText('初回のメモ') && hasText('追記あり'));
+    const count = edits.length;
+    await press('編集');
+    await press('名刺のメモ 2');
+    await type('名刺のメモ','競合した下書き');
+    notes[1].body = '他端末のメモ';
+    await press('保存');
+    assert.equal(input('名刺のメモ').value, '競合した下書き');
+    assert.equal(edits.length, count);
+    await press('キャンセル');
+  });
   await press('開く');
   assert(hasText('再会のメモ') && !hasText('初回のメモ'));
+  await t.test('local memo stays on selected local record and reopening keeps server changes', async () => {
+    const count = edits.length;
+    await press('編集');
+    await press('自分のメモ');
+    await type('自分のメモ', '端末の追記');
+    await press('保存');
+    assert(hasText('端末の追記'));
+    assert.equal(edits.length,count);
+    await press('開く');
+    assert(hasText('訂正した氏名') && hasText('更新した要約') && hasText('他端末のメモ'));
+  });
+  await t.test('add to a particular server card, recover after a lost response and switch between dates', async () => {
+    await press('＋ 会話を追加');
+    assert(hasText('この名刺の会話をサーバーに保存'));
+    await type('会った日','2026/02/30');
+    await type('会話の要約','保存しない');
+    await press('保存');
+    assert.equal(conversationPosts,0);
+    await press('キャンセル');
+    assert(!hasText('保存しない'));
+    await press('＋ 会話を追加');
+    await type('会った日','20261217');
+    await type('時刻','0030');
+    await type('イベント名','商談');
+    await type('会話の要約','二回目の相談');
+    dropResponse = true;
+    await press('保存');
+    assert.equal(input('会話の要約').value,'二回目の相談');
+    assert.equal(conversationPosts,1);
+    dropResponse = false;
+    await press('保存');
+    assert.equal(conversationPosts,1);
+    assert(hasText('会話を追加しました') && hasText('二回目の相談'));
+    assert.equal(conversations[0].met_at,new Date(2026,11,17,0,30).toISOString());
+    assert.equal(cards().find(c=>c.id==='server-4').lastMetOn,'2026-12-17');
+    await press('展示会');
+    assert(hasText('更新した要約') && !hasText('二回目の相談'));
+    await press('2026/12/17 00:30');
+    assert(hasText('二回目の相談') && !hasText('更新した要約'));
+    await press('＋ 会話を追加');
+    await type('会った日','2026/12/17');
+    await type('時刻','14:30');
+    await type('イベント名','再訪');
+    await type('会話の要約','見積を渡した');
+    await press('保存');
+    assert(hasText('見積を渡した'));
+    assert.equal(conversationPosts,2);
+    assert.equal(conversations.length,4);
+    assert(hasText('他端末のメモ'));
+  });
+  await t.test('local conversations stay separate from original notes and remote card on the same person', async () => {
+    await press('開く');
+    assert(!hasText('見積を渡した'));
+    await press('＋ 会話を追加');
+    assert(hasText('この名刺の会話を端末に保存'));
+    await type('会った日','2026/12/18');
+    await type('時刻','18:00');
+    await type('イベント名','端末の商談');
+    await type('会話の要約','端末の再会');
+    await press('保存');
+    assert(hasText('端末の再会') && !hasText('端末の追記'));
+    await press('その他の操作');
+    assert(!hasText('フォローメールの下書き'));
+    await press('メモ');
+    await press('録音');
+    assert(hasText('メモはありません。') && hasText('録音はありません。'));
+    await press('登録時の記録');
+    assert(hasText('端末の追記') && !hasText('端末の再会'));
+    assert.equal(cards().find(c=>c.id==='server-4').history.length,2);
+    assert.equal(conversationPosts,2);
+    await press('開く');
+    assert(hasText('見積を渡した') && !hasText('端末の再会'));
+    await press('2026/12/17 00:30');
+    assert(hasText('二回目の相談'));
+  });
   await press('戻る');
+  await t.test('linked OCR edits survive local memo edits and restart, and samples have no edit action', async () => {
+    async function openRow(item) {
+      const row = ui.root.findByType('FlatList').props.renderItem({item});
+      await act(async () => { row.props.onPress(); });
+    }
+    await openRow(cards().find(c => c.id === 'linked'));
+    assert(hasText('まだ会話がありません。'));
+    await press('その他の操作');
+    assert(!hasText('フォローメールの下書き'));
+    await press('文字起こし原文');
+    await press('メモ');
+    await press('録音');
+    assert(hasText('文字起こしは未生成です。') && hasText('メモはありません。') && hasText('録音はありません。'));
+    await press('編集');
+    await press('名刺情報');
+    await type('氏名', 'OCR訂正後');
+    await press('保存');
+    assert.deepEqual(edits.at(-1),{name:'OCR訂正後'});
+    const count = edits.length;
+    await press('編集');
+    await press('自分のメモ');
+    await type('自分のメモ', '端末メモ');
+    await press('保存');
+    assert(hasText('端末メモ') && hasText('OCR訂正後'));
+    assert.equal(edits.length,count);
+    await press('戻る');
+    await restart();
+    await type('氏名・会社名で検索','OCR訂正後');
+    assert.equal(cards().length,1);
+    assert.equal(cards()[0].id,'linked');
+    await type('氏名・会社名で検索','');
+    await openRow(cards().find(c=>c.isSample));
+    assert(!hasText('編集'));
+    assert(!hasText('その他の操作'));
+    assert(!hasText('＋ 会話を追加'));
+    await press('戻る');
+  });
+  await t.test('a server meeting without a summary explains how to enable drafts', async () => {
+    const before = mailRequests.length;
+    const saved = conversations[0].summary;
+    conversations[0].summary = null;
+    try {
+      const row = ui.root.findByType('FlatList').props.renderItem({item:cards().find(c=>c.id==='server-4')});
+      await act(async () => { row.props.onPress(); });
+      await press('開く');
+      await press('その他の操作');
+      assert(hasText('メールの下書きには会話の要約が必要です。「編集」で要約を入力してください。'));
+      assert(!hasText('フォローメールの下書き'));
+      assert.equal(mailRequests.length,before);
+      await press('戻る');
+    } finally {
+      conversations[0].summary = saved;
+    }
+  });
+  await t.test('export a local card without network and retain the original on cancel', async () => {
+    await press('CSV出力');
+    const data = ui.root.findAllByType('FlatList').at(-1).props.data;
+    assert(!data.some(card => card.isSample || card.isDraft));
+    await type('出力する名刺を検索','新会社');
+    await press('表示分をすべて選択');
+    offline = true;
+    await press('出力内容を確認');
+    await press('会話日時（日本時間）・会話の要約');
+    await press('CSVを保存・共有（1行）');
+    assert.equal(exportsShared.at(-1), '\uFEFF"氏名","会社名"\r\n"現在の氏名","新会社"\r\n');
+    assert(!files.at(-1).exists && hasText('共有をキャンセルしました。選択内容はそのままです。'));
+    await press('戻る');
+    await press('キャンセル');
+    assert(cards().some(card => card.name === '現在の氏名'));
+    offline = false;
+  });
+  await t.test('CSV preserves quotes, line breaks and Japanese dates, and escapes formulas', async () => {
+    const {makeCsv,prepareExport,defaultFields} = load('src/csvExport.ts');
+    const card = {id:'a', name:'=1+2', company:'テスト,"商事"', phone:'+81',
+      conversations:[{id:1,met_at:'2026-12-17T15:30:00Z',summary:' 資料\r\nを送る'}]};
+    const [row] = await prepareExport([card], {}, new AbortController().signal);
+    const csv = makeCsv([row],{...defaultFields,contact:true});
+    assert.equal(csv.charCodeAt(0),0xfeff);
+    const data = require('csv-parse/browser/esm/sync').parse(csv,{bom:true});
+    assert.deepEqual(data[1],["'=1+2",card.company,"'+81",'','2026-12-18 00:30',card.conversations[0].summary]);
+    assert.throws(() => makeCsv([row],{...defaultFields,identity:false,meeting:false}));
+    await assert.rejects(prepareExport([{...card,isDraft:true}], {},new AbortController().signal));
+    await assert.rejects(prepareExport([{...card,isSample:true}], {},new AbortController().signal));
+  });
+  await t.test('an incomplete export or expired session cannot share a partial file', async () => {
+    const {prepareExport} = load('src/csvExport.ts');
+    const {Unauthorized} = load('src/session.ts');
+    const opts = [{id:'server-2',serverCardId:2},{id:'server-4',serverCardId:4}];
+    const attempt = () => prepareExport(opts, {token:'test-a'}, new AbortController().signal);
+    await assert.rejects(attempt, /対象の名刺/);
+    exportStatus = 401;
+    try { await assert.rejects(attempt, Unauthorized); } finally { exportStatus = 200; }
+  });
+  await t.test('CSV preview filters server IDs, selects individual meetings, and retries after failure', async () => {
+    await press('CSV出力');
+    await type('出力する名刺を検索', server.name);
+    await press('表示分をすべて選択');
+    exportStatus = 404;
+    await press('出力内容を確認');
+    assert(hasText('CSV出力APIが見つかりません。バックエンドを更新してください。'));
+    exportStatus = 200;
+    await press('出力内容を確認');
+    assert(hasText('会話を選び直す'));
+    shareAction = 'error';
+    await press('CSVを保存・共有（1行）');
+    assert(!files.at(-1).exists && hasText('CSVを出力できませんでした。元の記録は残っています。もう一度お試しください。'));
+    assert(exportsShared.at(-1).includes('初回の要約'));
+    assert(!/選択していない会話|test@example.com/.test(exportsShared.at(-1)));
+    shareAction = 'sharedAction';
+    await press('会話を選び直す');
+    await press('他の要約');
+    await press('電話番号・メールアドレス');
+    await press('CSVを保存・共有（2行）');
+    assert(hasText('CSVを共有先に渡しました。'));
+    assert(exportsShared.at(-1).includes('他の要約') && exportsShared.at(-1).includes('test@example.com'));
+    assert(!files.at(-1).exists);
+    await press('閉じる');
+  });
   await press('サインアウト');
   assert.equal(secure.size, 0);
   assert.equal(ui.root.findAllByType('FlatList').length, 0);

@@ -1,6 +1,6 @@
 import { File } from 'expo-file-system';
 import { bearer, request, type Session } from './session';
-import { pendingNamePrefix, type CardInfo } from './cardInfo';
+import { normalizeIndustry, pendingNamePrefix, type CardInfo } from './cardInfo';
 
 // 画像APIは名刺IDを要求する。作成応答が途切れた場合も登録ごとのUUIDで同じ下書きを探す。
 export async function reserveCard(session: Session, id: string, capturedAt: Date, signal?: AbortSignal) {
@@ -64,6 +64,7 @@ export async function confirmCard(session: Session, cardId: number, info: CardIn
     name: info.name.trim(), company: info.company.trim() || null,
     department: info.department?.trim() || null, job_title: info.job_title.trim() || null,
     phone: info.phone.trim() || null, email: info.email.trim() || null,
+    industry: info.industry === undefined ? undefined : normalizeIndustry(info.industry) || null,
   };
   await request(`/cards/${cardId}`, {
     method: 'PATCH', headers: { ...bearer(session.token), 'Content-Type': 'application/json' },

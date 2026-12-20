@@ -1,13 +1,23 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { isCardInfo, type CardInfo, type CardReader } from './cardInfo';
+import { contactFields, isCardInfo, normalizeIndustry, type CardInfo, type CardReader } from './cardInfo';
+import { IndustryChoices } from './IndustryChoices';
 
-const fields: { key: keyof CardInfo; label: string }[] = [
-  { key: 'name', label: '氏名' }, { key: 'company', label: '会社名' },
-  { key: 'department', label: '部署' },
-  { key: 'job_title', label: '役職' }, { key: 'email', label: 'メールアドレス' },
-  { key: 'phone', label: '電話番号' },
-];
+export function ContactFields({ value, onChange, disabled }: {
+  value: CardInfo; onChange: (value: CardInfo) => void; disabled: boolean;
+}) {
+  return <>{contactFields.map(({ key, label }) => (
+    <View key={key} style={styles.field}>
+      <Text>{label}</Text>
+      <TextInput accessibilityLabel={label} value={value[key] ?? ''}
+        maxLength={key === 'phone' ? 50 : 255}
+        editable={!disabled} onChangeText={text => onChange({ ...value, [key]: text })}
+        autoCapitalize={key === 'email' ? 'none' : 'sentences'}
+        keyboardType={key === 'email' ? 'email-address' : key === 'phone' ? 'phone-pad' : 'default'}
+        style={styles.input} />
+    </View>
+  ))}</>;
+}
 
 export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, onBusy, candidateCount, children }: {
   value: CardInfo; onChange: (value: CardInfo) => void; photoUri: string | null;
@@ -16,6 +26,7 @@ export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, 
 }) {
   const [message, setMessage] = useState('');
   const [reading, setReading] = useState(false);
+  const [industryOpen, setIndustryOpen] = useState(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => {
     request.current?.abort();
@@ -33,7 +44,7 @@ export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, 
       if (!isCardInfo(result)) throw new Error('Invalid OCR response');
       if (controller.signal.aborted) return;
       const updated = { ...value };
-      for (const { key } of fields) {
+      for (const { key } of contactFields) {
         const field = result[key]?.trim();
         if (field && !value[key]?.trim()) updated[key] = field;
       }
@@ -68,17 +79,15 @@ export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, 
           同じ人物の候補が{candidateCount}件あります。入力欄の下で登録先を選んでください。
         </Text>
       )}
-      {fields.map(({ key, label }) => (
-        <View key={key} style={styles.field}>
-          <Text>{label}</Text>
-          <TextInput accessibilityLabel={label} value={value[key] ?? ''}
-            maxLength={key === 'phone' ? 50 : 255}
-            editable={!disabled && !reading} onChangeText={text => onChange({ ...value, [key]: text })}
-            autoCapitalize={key === 'email' ? 'none' : 'sentences'}
-            keyboardType={key === 'email' ? 'email-address' : key === 'phone' ? 'phone-pad' : 'default'}
-            style={styles.input} />
-        </View>
-      ))}
+      <ContactFields value={value} onChange={onChange} disabled={disabled || reading} />
+      <Text>業界</Text>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: industryOpen }}
+        disabled={disabled || reading} onPress={() => setIndustryOpen(open => !open)} style={styles.industry}>
+        <Text style={styles.industryName}>{normalizeIndustry(value.industry) || '未設定'}</Text>
+        <Text style={styles.notice}>{industryOpen ? '閉じる' : '業界を選択'}</Text>
+      </Pressable>
+      {industryOpen && <IndustryChoices value={value.industry ?? ''} disabled={disabled || reading}
+        onChange={industry => onChange({ ...value, industry })} />}
       {children}
     </ScrollView>
   );
@@ -88,6 +97,8 @@ const styles = StyleSheet.create({
   content: { padding: 12, gap: 12 },
   photo: { width: '100%', height: 160, backgroundColor: '#e2e8e0' },
   field: { gap: 6 },
+  industry: { flexDirection: 'row', minHeight: 48, alignItems: 'center', gap: 12 },
+  industryName: { flex: 1, fontSize: 17, color: '#172f28' },
   notice: { color: '#205c4a', fontWeight: '600' },
   input: { minHeight: 48, fontSize: 17, padding: 10, borderWidth: 1, borderColor: '#87988c', borderRadius: 8 },
   button: { minHeight: 44, alignItems: 'center', justifyContent: 'center', backgroundColor: '#e2e8e0', borderRadius: 8 },

@@ -52,11 +52,20 @@ function setup(t) {
     const info = {};
     const infoSource = fs.readFileSync(path.join(__dirname, '../src/cardInfo.ts'), 'utf8');
     vm.runInNewContext(ts.transpileModule(infoSource, {compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText, {exports:info});
-    vm.runInNewContext(js, { exports: output, require: name => name === './cardInfo' ? info : ({ Directory, File, Paths: { document: base } }) });
+    const conversations = require('../src/conversations.ts');
+    vm.runInNewContext(js, { exports: output, require: name => name === './cardInfo' ? info :
+      name === './conversations' ? conversations : ({ Directory, File, Paths: { document: base } }) });
     return {
       updateParticipants: (...args) => output.updateParticipants(accountKey, ...args),
       deleteCard: id => output.deleteCard(accountKey, id),
       loadRecords: () => output.loadRecords(accountKey),
+      loadPersonLinks: () => output.loadPersonLinks(accountKey),
+      savePersonLink: (...args) => output.savePersonLink(accountKey, ...args),
+      saveTags: (...args) => output.saveConversationTags(accountKey, ...args),
+      loadTags: (...args) => output.loadConversationTags(accountKey, ...args),
+      loadTagIndex: () => output.loadTagIndex(accountKey),
+      updateLocalIndustry: (...args) => output.updateLocalIndustry(accountKey, ...args),
+      updateLocalRecord: (...args) => output.updateLocalRecord(accountKey, ...args),
       saveDraft: (...args) => output.saveDraft(accountKey, ...args),
       savedMediaUri: (...args) => output.savedMediaUri(accountKey, ...args),
       saveRecord: (...args) => output.saveRecord(accountKey, ...args),
@@ -71,14 +80,78 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
-function histories(records) {
+function histories(records, links) {
   const { collectPeople, buildPersonCards } = require('../src/people.ts');
   const cards = records.map(record => ({
     id:record.id, personId:record.personId, capturedAt:record.capturedAt, lastMetOn:record.lastMetOn,
     isDraft: record.status === 'draft', note: record.note, ...record.cardInfo, record,
   }));
-  return buildPersonCards(collectPeople(cards), cards);
+  return buildPersonCards(collectPeople(cards,links), cards, links);
 }
+test('PR #53 split participants keep the same recording on reload, rejoin and split again', async t => {
+  const {store,load,clips} = setup(t);
+  for (const id of ['a','b','c']) {
+    await store.saveRecord(id,date,null,[],id,{name:'同名',company:id,job_title:'',email:'',phone:''},undefined,'a');
+  }
+  const move = async (card,from,to,last=false) => store.savePersonLink(card,
+    {personId:to,previousId:from},await store.loadPersonLinks(),last);
+  await move('b','a','local-person-123');
+  await move('c','a','local-person-456');
+  const ids = ['local-person-123','local-person-456'];
+  await store.saveRecord('shared',new Date(date.getTime()+1000),null,clips,'合同会議',undefined,undefined,undefined,ids);
+  const fresh = async () => {
+    const session = load();
+    const {records,unreadable} = await session.loadRecords();
+    assert.equal(unreadable,0);
+    assert.equal(records.filter(r=>r.id==='shared').length,1);
+    assert.equal(fs.readFileSync(session.recordFileUri('shared','audio-0.m4a'),'utf8'),'synthetic-audio');
+    const rows = histories(records,await session.loadPersonLinks());
+    return rows.flatMap(row=>row.history.filter(item=>item.shared).map(()=>row.id)).sort();
+  };
+  assert.deepEqual(await fresh(),ids);
+  assert.deepEqual(await fresh(),ids);
+  await move('b',ids[0],ids[1],true);
+  assert.deepEqual(await fresh(),[ids[1]]);
+  await move('b',ids[1],'local-person-789');
+  assert.deepEqual(await fresh(),[ids[1],'local-person-789']);
+  await store.updateParticipants('shared',['a',ids[1]]);
+  assert.deepEqual(await fresh(),['a',ids[1]]);
+  await store.deleteCard('a');
+  assert.deepEqual(await fresh(),[ids[1]]);
+});
+
+test('a split owner shares the latest original note and recording, not later meetings or card edits', async t => {
+  const {store,load,base,photo,clips} = setup(t);
+  const info = {name:'登録者', company:'A',job_title:'',email:'',phone:''};
+  await store.saveRecord('first',date,null,[],'最初',info);
+  await store.saveRecord('owner',date,photo,clips,'初回',info,undefined,'first');
+  const links = await store.savePersonLink('owner',{previousId:'first',personId:'local-person-22'},new Map());
+  await store.updateParticipants('owner',['first','local-person-22']);
+  await store.updateLocalRecord('owner',{kind:'note',text:'変更したメモ'});
+  await store.updateLocalRecord('owner',{kind:'conversation',value:{met_at:date.toISOString(),summary:'別の会話'}});
+  let rows = histories((await load().loadRecords()).records,links);
+  const guest = rows.find(r=>r.id==='first').history.find(item=>item.shared);
+  assert.equal(guest.note,'変更したメモ');
+  assert.equal(guest.ownerId,'local-person-22');
+  assert.equal(guest.conversations,undefined);
+  assert.equal(guest.serverCardId,undefined);
+  assert.equal(rows.find(r=>r.id==='local-person-22').history.length,1);
+  await store.deleteCard('owner');
+  const fresh = load();
+  rows = histories((await fresh.loadRecords()).records,await fresh.loadPersonLinks());
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].history.find(item=>item.shared).note,'変更したメモ');
+  assert.equal(fs.readFileSync(store.recordFileUri('owner','audio-0.m4a'),'utf8'),'synthetic-audio');
+  const files = fs.readdirSync(path.join(base,'karabinder-accounts','test-1','records','owner'));
+  assert(!files.some(file=>/^edit-|^record.json|^photo.jpg/.test(file)));
+});
+
+test('an unavailable participant never causes automatic removal of a recording', async t => {
+  const {store,load,clips} = setup(t);
+  await store.saveRecord('shared',date,null,clips,'未取得の参加者',undefined,undefined,undefined,['person-101','local-person-offline']);
+  for (let i=0;i<2;i++) assert.equal((await load().loadRecords()).records[0].id,'shared');
+  assert(fs.existsSync(store.recordFileUri('shared','audio-0.m4a')));
+});
 test('deleting one registration removes its media and shadowed drafts across restarts', async t => {
   const {store, load, base, photo, clips, fail} = setup(t);
   await store.saveDraft('first', date, photo, clips, '下書き');
@@ -199,6 +272,194 @@ test('a server participant stays linked across offline reloads without leaking t
   assert.equal(shared.record.audio.length,1);
 });
 
+test('person links are isolated, atomic and leave the original media, notes, conversations and drafts intact', async t => {
+  const {store,load,photo,clips,fail} = setup(t);
+  const {collectPeople} = require('../src/people.ts');
+  for (const id of ['a','b','c']) await store.saveRecord(id,date,photo,clips,id,undefined,undefined,'a');
+  await store.saveDraft('draft',date,null,[],'draft',undefined,undefined,false,'a');
+  await store.updateLocalRecord('a',{kind:'conversation',value:{met_at:date.toISOString(),summary:'初回'}});
+  const before = await store.loadRecords();
+  const empty = await store.loadPersonLinks();
+  const separate = {personId:'local-person-new',previousId:'a'};
+  await store.savePersonLink('a',separate,empty);
+  assert.equal((await load('test-2').loadPersonLinks()).size,0);
+  const saved = await load().loadPersonLinks();
+  const cards = before.records.map(record => ({...record,isDraft:record.status==='draft'}));
+  const people = collectPeople(cards,saved);
+  assert.equal(people.length,2);
+  assert.equal(people.find(p=>p.id==='a').cards.length,2);
+  assert.equal(people.find(p=>p.id===separate.personId).cards[0].conversations[0].summary,'初回');
+  await assert.rejects(store.savePersonLink('b',separate,empty), {name:'Error'});
+  await assert.rejects(store.savePersonLink('../bad',separate,saved));
+  const rejoin = {personId:'a',previousId:separate.personId};
+  for (const step of ['write','move']) {
+    fail(step);
+    await assert.rejects(store.savePersonLink('a',rejoin,saved));
+    assert.equal((await load().loadPersonLinks()).get('a').personId,separate.personId);
+  }
+  fail('');
+  await store.savePersonLink('a',rejoin,saved);
+  assert.equal(collectPeople(cards,await load().loadPersonLinks())[0].cards.length,3);
+  assert.deepEqual(await store.loadRecords(),before);
+  assert.equal(fs.readFileSync(store.recordFileUri('a','photo.jpg'),'utf8'),'synthetic-photo');
+  assert.equal(fs.readFileSync(store.recordFileUri('a','audio-0.m4a'),'utf8'),'synthetic-audio');
+});
+test('adjacent hashtags after Japanese text produce separate candidates without spaces', () => {
+  const {tagSuggestions} = require('../src/conversations.ts');
+  const expected = ['二重入力', '在庫管理'];
+  assert.deepEqual(tagSuggestions({id:1,summary:'相談内容#二重入力#在庫管理'}),expected);
+  assert.deepEqual(tagSuggestions({id:0},'相談内容＃二重入力＃在庫管理。#二重入力'),expected);
+  assert.deepEqual(tagSuggestions({id:1,summary:'相談内容 #二重入力\n#在庫管理'}),expected);
+});
+
+test('conversation tag candidates use only the active meeting and normalize duplicates', () => {
+  const {tagSuggestions,validTag} = require('../src/conversations.ts');
+  const item = {id:2, pain_points:[' 二重入力 ', 'ＶＩＰ'],summary:'相談 #二重入力 ＃在庫管理。 #VIP'};
+  assert.deepEqual(tagSuggestions(item,'#初回'),['二重入力','VIP','在庫管理']);
+  assert.deepEqual(tagSuggestions({id:0},'#初回'),['初回']);
+  assert(validTag('山'.repeat(50)));
+  for (const value of ['','　','ＶＩＰ','a\nb','山'.repeat(51)]) assert(!validTag(value));
+});
+
+test('tag revisions isolate accounts, cards and meetings and preserve previous data after failure', async t => {
+  const {store,load,fail} = setup(t);
+  await store.saveTags('server-5',9,['二重入力']);
+  assert.deepEqual([...(await load().loadTagIndex()).get('server-5').get(9)],['二重入力']);
+  assert.equal((await load('test-2').loadTagIndex()).size,0);
+  for (const [key,id] of [['server-5',10],['server-6',9],['local-5',9]]) {
+    assert.equal((await store.loadTags(key,id)).length,0);
+  }
+  assert.equal((await load('test-2').loadTags('server-5',9)).length,0);
+  for (const step of ['write','move']) {
+    fail(step);
+    await assert.rejects(store.saveTags('server-5',9,['別の値']));
+    assert.deepEqual([...await load().loadTags('server-5',9)],['二重入力']);
+  }
+  fail('');
+  await assert.rejects(store.saveTags('server-5',9,['同じ','同じ']));
+  await assert.rejects(store.saveTags('../other',9,['別']));
+  await store.saveTags('server-5',9,[]);
+  assert.equal((await store.loadTagIndex()).size,0);
+  assert.equal((await load().loadTags('server-5',9)).length,0);
+  assert.equal((await load().loadRecords()).records.length,0);
+});
+test('meeting times use local calendar days, accept number input and reject invalid dates', () => {
+  const {parseMeeting, conversationDate, newestFirst} = require('../src/conversations.ts');
+  const at = parseMeeting('２０２８０２２９', '０００５');
+  assert.equal(at, new Date(2028,1,29,0,5).toISOString());
+  assert.equal(conversationDate(at),'2028/02/29 00:05');
+  assert.equal(parseMeeting('2028-02-29','00:05'),at);
+  assert.equal(parseMeeting('2026/02/29','00:00'),null);
+  assert.equal(parseMeeting('2026/12/01','24:00'),null);
+  assert.equal(parseMeeting('2026/12/01','12:60'),null);
+  const sameDay = [{id:1,met_at:at},{id:2,met_at:at}].sort(newestFirst);
+  assert.equal(sameDay[0].id,2);
+});
+
+test('separate meeting IDs survive failures, restart and edits without replacing the original or other accounts', async t => {
+  const {store, load, photo, clips, fail} = setup(t);
+  const info = {name:'見本',company:'商事',job_title:'',phone:'',email:''};
+  await store.saveRecord('card',date,photo,clips,'初回メモ',info,undefined,'other');
+  await store.saveRecord('other',date,null,[],'別の名刺',info);
+  await load('test-2').saveRecord('card',date,null,[],'他のアカウント');
+  await store.updateLocalRecord('card',{kind:'summary',text:'初回の要約'});
+  const add = (met_at,summary) => store.updateLocalRecord('card',
+    {kind:'conversation', value:{met_at,event_name:'打ち合わせ',summary}});
+  const read = async () => (await load().loadRecords()).records.find(r=>r.id==='card');
+  const first = '2026-12-15T12:00:00Z', earlier = '2026-12-15T06:00:00Z';
+  await add(first,'契約');
+  fail('move');
+  await assert.rejects(add(earlier,'見積もり'));
+  assert.equal((await read()).conversations.length,1);
+  fail('');
+  await add(earlier,'見積もり');
+  await store.updateLocalRecord('card',{kind:'summary',id:2,text:'見積もり修正'});
+  await store.updateLocalIndustry('card','製造');
+  const saved = await read();
+  assert.deepEqual(Array.from(saved.conversations,c=>[c.id,c.summary]),[[1,'契約'],[2,'見積もり修正']]);
+  assert.equal(saved.capturedAt,date.toISOString());
+  assert.equal(saved.personId,'other');
+  assert.equal(saved.note,'初回メモ');
+  assert.equal(saved.summary,'初回の要約');
+  assert.equal(saved.cardInfo.company,'商事');
+  assert.equal(fs.readFileSync(store.recordFileUri('card','audio-0.m4a'),'utf8'),'synthetic-audio');
+  assert.equal(fs.readFileSync(store.recordFileUri('card','photo.jpg'),'utf8'),'synthetic-photo');
+  assert.equal((await load().loadRecords()).records.length,2);
+  assert.equal((await load().loadRecords()).records.find(r=>r.id==='other').conversations,undefined);
+  assert.equal((await load('test-2').loadRecords()).records[0].conversations,undefined);
+  await assert.rejects(add('invalid','不正な日付'));
+  await assert.rejects(store.updateLocalRecord('card',{kind:'summary',id:77,text:'対象なし'}));
+});
+test('edits preserve old industry, other cards, account, files and the last successful revision', async t => {
+  const {store, load, photo, clips, fail} = setup(t);
+  const info = {name:'テスト', company:'旧会社', job_title:'', phone:'', email:''};
+  await store.saveRecord('edit', date, photo, clips, 'メモ', info, undefined, 'other');
+  await store.saveRecord('other', date, null, [], '別の名刺', info);
+  await load('test-2').saveRecord('edit', date, null, [], '別アカウント');
+  fs.writeFileSync(store.recordFileUri('edit','industry-3.json'), JSON.stringify('製造'));
+  const read = async () => (await load().loadRecords()).records.find(record => record.id === 'edit');
+  await store.updateLocalRecord('edit', {kind:'card',info:{...info,company:'新会社'}});
+  assert.equal((await read()).cardInfo.industry, '製造');
+  await store.updateLocalRecord('edit', {kind:'summary',text:'要約'});
+  await store.updateLocalIndustry('edit','教育');
+  for (const point of ['write','move']) {
+    fail(point);
+    await assert.rejects(store.updateLocalRecord('edit', {kind:'note',text:'変更後'}));
+    assert.equal((await read()).note, 'メモ');
+  }
+  fail('');
+  await store.updateLocalRecord('edit', {kind:'note',text:'変更後'});
+  const updated = await read();
+  assert.equal(updated.cardInfo.industry, '教育');
+  assert.equal(updated.cardInfo.company, '新会社');
+  assert.equal(updated.personId, 'other');
+  assert.equal(updated.summary, '要約');
+  assert.equal(updated.note, '変更後');
+  assert.equal((await load().loadRecords()).records.find(r=>r.id==='other').cardInfo.company,'旧会社');
+  assert.equal((await load('test-2').loadRecords()).records[0].note, '別アカウント');
+  assert.equal(fs.readFileSync(store.recordFileUri('edit','audio-0.m4a'),'utf8'),'synthetic-audio');
+  assert.equal(fs.readFileSync(store.recordFileUri('edit','photo.jpg'),'utf8'),'synthetic-photo');
+});
+
+test('linked cards allow only a local memo and emptying the sole record content is rejected', async t => {
+  const {store} = setup(t);
+  await store.saveRecord('linked',date,null,[],'端末メモ',undefined,17);
+  await assert.rejects(store.updateLocalRecord('linked',{kind:'note',id:4,text:'別メモ'}));
+  await assert.rejects(store.updateLocalRecord('linked',{kind:'summary',text:'要約'}));
+  await assert.rejects(store.updateLocalRecord('linked',{kind:'note',text:'   '}));
+  assert.equal((await store.loadRecords()).records[0].note,'端末メモ');
+  const updated = await store.updateLocalRecord('linked',{kind:'note',text:'変更後'});
+  assert.equal(updated.note,'変更後');
+  assert.equal(updated.serverCardId,17);
+});
+test('local industry edits survive restart and failed writes without modifying other records or media', async t => {
+  const {store,load,photo,clips,fail} = setup(t);
+  const info = {name:'テスト', company:'会社', job_title:'', phone:'', email:'', industry:'製造'};
+  await store.saveRecord('first', date, photo, clips, 'メモ', info);
+  await store.saveRecord('second', date, photo, [], '別の名刺', info, undefined, 'first');
+  await store.saveRecord('server', date, null, [], '', info, 7);
+  await load('test-2').saveRecord('first', date, null, [], '別アカウント');
+  const read = async id => (await load().loadRecords()).records.find(record => record.id === id);
+  await store.updateLocalIndustry('first', ' 建設 ');
+  assert.equal((await read('first')).cardInfo.industry, '建設');
+  for (const point of ['write', 'move']) {
+    fail(point);
+    await assert.rejects(store.updateLocalIndustry('first', '教育'));
+    assert.equal((await read('first')).cardInfo.industry, '建設');
+  }
+  fail('');
+  await store.updateLocalIndustry('first', '');
+  const updated = await read('first');
+  assert.equal(updated.cardInfo.industry, '');
+  assert.equal(updated.note, 'メモ');
+  assert.equal(updated.cardInfo.name, 'テスト');
+  assert.equal(fs.readFileSync(store.recordFileUri('first','audio-0.m4a'),'utf8'),'synthetic-audio');
+  assert.equal(fs.readFileSync(store.recordFileUri('first','photo.jpg'),'utf8'),'synthetic-photo');
+  assert.equal((await read('second')).cardInfo.industry, '製造');
+  assert.equal((await load('test-2').loadRecords()).records[0].cardInfo, undefined);
+  await assert.rejects(store.updateLocalIndustry('server', '教育'));
+  await assert.rejects(store.updateLocalIndustry('../first', '教育'));
+});
 test('explicit same-person selection preserves histories and keeps namesakes separate', async t => {
   const {store,load,photo,clips} = setup(t);
   const {collectPeople,findCandidates} = require('../src/people.ts');

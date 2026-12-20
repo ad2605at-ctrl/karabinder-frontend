@@ -6,7 +6,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useCardCamera } from './useCardCamera';
 import { useConversationRecording } from './useConversationRecording';
 import { saveDraft, saveRecord, savedMediaUri, type AudioClip, type SavedRecord } from './records';
-import { emptyCardInfo, type CardReader } from './cardInfo';
+import { emptyCardInfo, normalizeIndustry, type CardReader } from './cardInfo';
 import { confirmCard, readOcr, reserveCard, uploadPhoto } from './cardOcr';
 import { Unauthorized, type Session } from './session';
 import { CardInfoEditor } from './CardInfoEditor';
@@ -54,6 +54,10 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
     if (!camera.photoUri && clips.length === 0 && !note.trim() && !cardInfo.name.trim() && !cardInfo.email.trim()) {
       if (participantIds.length) {
         setSaveError('参加者と一緒に保存するメモ、録音、名刺情報のいずれかを追加してください。');
+        return;
+      }
+      if (normalizeIndustry(cardInfo.industry)) {
+        setSaveError('業界を保存するには、氏名またはメールアドレスを入力してください。');
         return;
       }
       onDone();
@@ -122,8 +126,7 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
       setSaveError('入力欄の下で追加先か「別人として登録」を選んでください。');
       return;
     }
-    if (!camera.photoUri && !cardInfo.name.trim() && !cardInfo.email.trim() &&
-        participantIds.length && !people.some(person => participantIds.includes(person.id))) {
+    if (participantIds.some(id => !people.some(person => person.id === id))) {
       setPanel('participants');
       setSaveError('参加者を確認できません。選び直すか下書きに保存してください。');
       return;

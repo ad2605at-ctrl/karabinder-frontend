@@ -3,6 +3,20 @@ const { test } = require('node:test');
 const { searchCards } = require('../src/cardSearch.ts');
 const { collectPeople, findCandidates } = require('../src/people.ts');
 
+test('proposed #66 responses keep card IDs stable before, during and after grouping', () => {
+  const card = (id,person) => ({id:'server-'+id,serverCardId:id,serverPersonId:person,
+    name:'見本 太郎',company:id===7?'見本商事':'見本物流',lastMetOn:'2026-12-12'});
+  const first = card(7,101);
+  const second = card(12,102);
+  const separate = collectPeople([first,second]);
+  assert.deepEqual(separate.map(p=>p.id),['person-101','person-102']);
+  const together = collectPeople([first,card(12,101)]);
+  assert.equal(together.length,1);
+  assert.deepEqual(together[0].cards.map(c=>c.id),['server-12','server-7']);
+  assert.deepEqual(collectPeople([first,card(12,103)]).map(p=>p.id),['person-101','person-103']);
+  assert.equal(collectPeople([card(101,undefined),first]).length,2);
+});
+
 test('server cards remain searchable after grouping and sample cards and drafts are never candidates', () => {
   const old = {id: 'server-7', name: '山田太郎', company: '以前の会社', lastMetOn: '2026-11-30'};
   const current = {...old, id: 'new', personId: 'server-7', company: '新しい会社', lastMetOn: '2026-12-15'};

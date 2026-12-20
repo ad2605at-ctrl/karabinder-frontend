@@ -1,5 +1,6 @@
 import type { ImageSourcePropType } from 'react-native';
-import type { SavedRecord } from './records';
+import type { Conversation } from './conversations';
+import type { AudioClip, SavedRecord } from './records';
 
 export type ContactCard = {
   id: number | string;
@@ -15,14 +16,22 @@ export type ContactCard = {
   history?: ContactCard[];
   record?: SavedRecord;
   shared?: boolean;
+  ownerId?: string;
+  participantIds?: string[];
   personId?: string;
+  serverPersonId?: number;
   capturedAt?: string;
-  audioCount?: number;
+  audioClips?: AudioClip[];
   email?: string | null;
   phone?: string | null;
   jobTitle?: string;
   department?: string | null;
+  industry?: string;
+  tags?: string[];
   serverCardId?: number;
+  localRecordId?: string;
+  conversations?: Conversation[];
+  lastConversationAt?: string;
   isSample?: boolean;
 };
 

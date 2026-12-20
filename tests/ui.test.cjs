@@ -34,12 +34,22 @@ test('registration, drafts, candidates, participant changes and deletion', async
     saved=[record,...saved.filter(r=>r.id!==id)];
     return record;
   }
+  let links = new Map();
   const store={
     async deleteCard(key,id) {
       assert.equal(key,'account-a');
       if (failDelete) throw Error('disk unavailable');
       saved = saved.filter(record => record.id !== id);
     },
+    loadPersonLinks:async()=>links,
+    savePersonLink:async(key,id,link,expected,lastCard)=>{
+      assert.equal(key,'account-a');
+      assert.equal(expected,links);
+      const aliases = links.get(id)?.participantAliases ?? [];
+      links = new Map(links).set(id,{...link,participantAliases:lastCard?[...aliases,link.previousId]:aliases});
+      return links;
+    },
+    loadConversationTags:async()=>[],
     loadRecords:async()=>({records:saved,unreadable:0}),
     savedMediaUri:(key,record,file)=>record.id+'/'+file,
     saveRecord:(...args)=>persist(undefined,...args),
@@ -68,6 +78,8 @@ test('registration, drafts, candidates, participant changes and deletion', async
       compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
     }).outputText;
     function resolve(name){
+      if(name==='expo-clipboard'||name==='expo-file-system'||name==='expo-sharing'||name==='expo/fetch')return {};
+      if(name==='csv-parse/browser/esm/sync')return require(name);
       if(name==='react')return React;
       if(name==='react/jsx-runtime')return require('react/jsx-runtime');
       if(name==='react-native')return native;
@@ -135,6 +147,9 @@ test('registration, drafts, candidates, participant changes and deletion', async
     assert.equal(saved.filter(r=>r.id==='record-1').length,1);assert.equal(saved[0].status,undefined);
     assert.equal(saved[0].participantIds.join(','),'B');assert.equal(saved[0].audio.length,1);
     await row('B');assert(has('B'));assert(has('A・Bの会話'));
+    assert(!button('編集') && !button('＋ 会話を追加'));
+    assert(!scope().findAllByType('Text').some(node=>text(node)==='人物の整理'));
+    assert.equal(scope().findByType(Detail).props.card.history[0].audioClips[0].uri,'record-1/audio-0.m4a');
     assert(!button('この名刺を削除')); // A guest cannot delete the owner's card.
     await press('参加者を変更');await participant('B');await participant('C');
     failUpdate=true;await press('参加者を保存');
@@ -184,6 +199,33 @@ test('registration, drafts, candidates, participant changes and deletion', async
     await row('C'); assert(has('合同打ち合わせ') && has('A、C')); await press('戻る');
     await act(async()=>ui.unmount());
 
+    // Start with three cards grouped by #19. Split twice using the actual UI before registering the meeting.
+    saved=['X','Y','Z'].map((id,i)=>({
+      version:1,id,personId:'X',capturedAt:'2026-12-0'+(i+1)+'T00:00:00Z',lastMetOn:'2026-12-0'+(i+1),
+      photo:null,audio:[],note:id+'初回',cardInfo:{...info(id),name:'同名'},
+    }));
+    await act(async()=>{ui=create(React.createElement(App));});
+    for (const id of ['Z','Y']) {
+      await row('X');
+      const organize=scope().findAllByType('Pressable').find(n=>text(n).startsWith('人物の整理'));
+      await act(async()=>organize.props.onPress());
+      await press('この名刺を別人に分ける'); await press('分ける');
+      assert(links.get(id).personId.startsWith('local-person-'));
+    }
+    await press('＋ 登録'); await press('メモ・その他'); await input('会話のメモ','分離後の会話');
+    await press('参加者'); await participant('Y'); await participant('Z');
+    await press('録音'); await press('停止'); await press('完了');
+    await act(async()=>ui.unmount());
+    await act(async()=>{ui=create(React.createElement(App));});
+    for (const id of ['Y','Z']) {
+      await row(links.get(id).personId);
+      assert(has('分離後の会話') && has('同名（Yの会社）、同名（Zの会社）'));
+      assert.equal(scope().props.card.history.filter(item=>item.shared).length,1);
+      assert.equal(scope().props.card.history[0].audioClips.length,1);
+      await press('戻る');
+    }
+    await row('X'); assert(!has('分離後の会話'));
+    await act(async()=>ui.unmount());
     ui=null;
   } finally {if(ui)await act(async()=>ui.unmount());}
 });
