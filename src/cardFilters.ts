@@ -59,7 +59,7 @@ export function needsMeetings(card: ContactCard, filter: CardFilter, index: TagI
 }
 
 function matchCard(card: ContactCard, filter: CardFilter, index: TagIndex, history: MeetingDates) {
-  if (card.isDraft || card.isSample || (filter.industry && card.industry !== filter.industry)) return;
+  if (card.shared || card.isDraft || card.isSample || (filter.industry && card.industry !== filter.industry)) return;
   const common = commonTag(card, filter.tag);
   const local = index.get('local-' + card.id);
   const server = card.serverCardId;

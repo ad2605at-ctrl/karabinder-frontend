@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { ParticipantPicker } from './ParticipantPicker';
+import type { Person } from './people';
 import type { ContactCard } from './sampleCards';
 import { addServerConversation, loadCardHistory, saveServerEdit, Unauthorized, updateCardIndustry, type CardHistory, type Session } from './session';
 import { ConversationForm } from './ConversationForm';
@@ -151,8 +153,10 @@ function ConversationHistory({ items, selected, select, add, saving, children }:
 
 export function CardDetailScreen({ card: personCard, onBack, session, expired, saveLocalIndustry,
   saveLocalEdit, reflectServerInfo, addLocalConversation, reflectHistory, reflectTags,
-  initialCardId, initialMeetingId, personActions }: AccountProps & {
+  initialCardId, initialMeetingId, personActions, onUpdateParticipants, onDelete }: AccountProps & {
   personActions: PersonActions;
+  onUpdateParticipants: (id: string, ids: string[]) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
   initialCardId?: ContactCard['id']; initialMeetingId?: number;
   addLocalConversation: (id: string, value: NewConversation) => Promise<number>;
   reflectHistory: (id: number, detail: CardHistory) => void;
@@ -175,12 +179,82 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
   const [notice, setNotice] = useState('');
   const [meetingId, setMeetingId] = useState(initialMeetingId);
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const [editing, setEditing] = useState(false);
+  const [ids, setIds] = useState<string[]>([]);
+  const [error, setError] = useState('');
+  const lock = useRef(false);
+  const [deleteError, setDeleteError] = useState('');
+  const people = personActions.people;
+  const record = card.record;
+  const ownsCard = record && !card.shared && !record.serverCardId;
+  const owner = record && !record.conversationOnly
+    ? people.find(person => person.id === card.ownerId) : undefined;
+  const nameFor = (person: Person) => {
+    const name = person.cards.find(item => item.name)?.name || '氏名未登録';
+    const company = person.cards[0].company;
+    const namesake = people.some(other => other !== person && other.cards[0].name === name);
+    return namesake && company ? name + '（' + company + '）' : name;
+  };
+  const guests = (card.participantIds ?? []).map(id => {
+    const guest = people.find(person => person.id === id);
+    return guest ? nameFor(guest) : '未取得の参加者';
+  });
+  const names = owner ? [nameFor(owner), ...guests] : guests;
+  function confirmDelete() {
+    if (!ownsCard || lock.current) return;
+    const shared = !!record.participantIds?.length;
+    const impact = shared
+      ? '名刺情報・写真と追加の面談を削除します。他の参加者の会話履歴にはメモと録音が残ります。'
+      : 'この登録の名刺情報・写真・メモ・録音と追加の面談を削除します。';
+    const lastCard = people.find(person => person.id === personCard.id)?.cards.length === 1;
+    const losesConversation = lastCard && personCard.history?.some(item => item.shared &&
+      !people.some(person => person.id !== personCard.id && (item.participantIds?.includes(person.id)
+        || person.id === item.ownerId)));
+    const message = [card.name, card.company, card.lastMetOn, impact,
+      losesConversation && 'この人だけが参照できる過去の共有会話も削除されます。', '元に戻せません。'];
+    Alert.alert('この名刺を削除しますか？', message.filter(Boolean).join('\n'), [
+      { text: 'キャンセル', style: 'cancel' },
+      { text: '削除する', style: 'destructive', onPress: async () => {
+        if (lock.current) return;
+        lock.current = true;
+        setSaving(true);
+        setDeleteError('');
+        try { await onDelete(record.id); }
+        catch { setDeleteError('名刺を削除できませんでした。もう一度お試しください。'); }
+        finally { lock.current = false; setSaving(false); }
+      } },
+    ]);
+  }
+  async function saveParticipants() {
+    if (lock.current || !record) return;
+    if (ids.some(id => !people.some(person => person.id === id))) {
+      setError('取得できない参加者がいます。選び直すか、キャンセルして一覧を確認してください。');
+      return;
+    }
+    if (!owner && !ids.length) {
+      setError('参加者を1人以上選んでください。');
+      return;
+    }
+    lock.current = true; setSaving(true); setError('');
+    try {
+      await onUpdateParticipants(record.id, ids);
+      if (card.shared && !ids.includes(String(personCard.id)) && owner?.id !== personCard.id) {
+        setSelectedId(undefined); setMeetingId(undefined);
+        setPhotoOpen(false);
+        setContactsOpen(false);
+        setPhotoFailed(false);
+      }
+      setEditing(false);
+      setNotice('参加者を保存しました');
+    } catch { setError('参加者を保存できませんでした。もう一度お試しください。'); }
+    finally { lock.current = false; setSaving(false); }
+  }
   const [photoOpen, setPhotoOpen] = useState(false);
   const [contactsOpen, setContactsOpen] = useState(false);
   const [photoFailed, setPhotoFailed] = useState(false);
   const items = [...(history.detail?.conversations ?? card.conversations ?? [])];
   // ID 0 は端末の登録時の記録。従来のメモ・録音・要約を追加分と区別する。
-  if (card.summary || card.note || card.audioClips?.length) {
+  if (card.summary || card.note || card.audioClips?.length || card.participantIds?.length) {
     const original = new Date(card.capturedAt ?? card.lastMetOn + 'T00:00:00');
     original.setSeconds(0, 0);
     items.push({ id: 0, met_at: original.toISOString(),
@@ -232,13 +306,41 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
     setMode('detail');
   }
   const cancel = () => setMode('detail');
+  const registration = !meeting || meeting.id === 0;
+  const participantControls = record && registration && (
+    <View style={styles.summary}>
+      <Text accessibilityRole="header" style={styles.sectionTitle}>会話の参加者</Text>
+      <Text style={styles.body}>{names.join('、') || card.name}</Text>
+      <Pressable accessibilityRole="button" disabled={saving} onPress={() => {
+        setIds(card.participantIds ?? []); setError(''); setNotice(''); setEditing(true);
+      }} style={styles.sectionButton}><Text style={styles.backLabel}>参加者を変更</Text></Pressable>
+    </View>
+  );
   return (
     <Modal visible animationType="slide" presentationStyle="fullScreen"
-      onRequestClose={() => { if (!saving) (mode === 'detail' ? onBack : cancel)(); }}>
+      onRequestClose={() => {
+        if (saving || lock.current) return;
+        if (editing) setEditing(false);
+        else (mode === 'detail' ? onBack : cancel)();
+      }}>
       <SafeAreaProvider>
         <SafeAreaView style={styles.screen}>
           <View style={styles.page}>
-            {mode === 'person' ? <PersonLinkScreen key={card.id} card={card} currentId={String(personCard.id)}
+            {editing ? <>
+              <View style={styles.header}>
+                <Pressable accessibilityRole="button" disabled={saving} onPress={() => setEditing(false)} style={styles.back}>
+                  <Text style={styles.backLabel}>キャンセル</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" disabled={saving} onPress={saveParticipants} style={[styles.back, styles.save]}>
+                  <Text style={styles.saveLabel}>{saving ? '保存中…' : '参加者を保存'}</Text>
+                </Pressable>
+              </View>
+              {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+              <ScrollView keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets contentContainerStyle={styles.content}>
+                <ParticipantPicker people={people} primaryId={owner?.id} primaryName={owner && nameFor(owner)}
+                  selected={ids} onChange={setIds} disabled={saving} />
+              </ScrollView>
+            </> : mode === 'person' ? <PersonLinkScreen key={card.id} card={card} currentId={String(personCard.id)}
               actions={personActions} saving={saving} setSaving={setSaving} cancel={cancel} expired={expired} />
             : mode === 'mail' && meeting ? <MailDraftScreen key={card.id + ':' + meeting.id}
               session={session} expired={expired} card={card} meeting={meeting} close={cancel} />
@@ -256,7 +358,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
                 <Text style={styles.backLabel}>戻る</Text>
               </Pressable>
               <Text accessibilityRole="header" style={styles.title}>名刺の詳細</Text>
-              {!card.isSample && (!card.serverCardId || history.detail) && (
+              {!card.shared && !card.isSample && (!card.serverCardId || history.detail) && (
                 <Pressable accessibilityRole="button" disabled={saving} style={styles.back}
                   onPress={() => { setNotice(''); setMode('edit'); }}>
                   <Text style={styles.backLabel}>編集</Text>
@@ -272,14 +374,18 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
               <Text selectable style={styles.company}>{card.company?.trim() || '会社名未登録'}</Text>
               {!!card.department && <Text selectable style={styles.company}>{card.department}</Text>}
               {!!card.jobTitle && <Text selectable style={styles.company}>{card.jobTitle}</Text>}
-              {!card.isSample && !card.isDraft && (
+              {!card.shared && !card.isSample && !card.isDraft && (
                 <Pressable accessibilityRole="button" disabled={saving || (!!card.serverCardId && !history.detail && !history.failed)}
                   style={styles.sectionButton} onPress={() => setMode('person')}>
                   <Text style={styles.backLabel}>人物の整理</Text>
-                  <Text style={styles.secondary}>名刺 {personCard.history?.length ?? 1}件</Text>
+                  <Text style={styles.secondary}>名刺 {people.find(person => person.id === personCard.id)?.cards.length ?? 1}件</Text>
                 </Pressable>
               )}
-              {card.serverCardId ? (
+              {card.shared ? <View style={styles.summary}>
+                <Text accessibilityRole="header" style={styles.sectionTitle}>共有の会話</Text>
+                {!!card.summary && <Text selectable style={styles.body}>{card.summary}</Text>}
+                {details}
+              </View> : card.serverCardId ? (
                 <ServerHistory key={card.serverCardId} id={card.serverCardId} session={session} expired={expired}
                   history={history} saving={saving} setSaving={setSaving}>{conversations}</ServerHistory>
               ) : <View style={styles.summary}>
@@ -291,6 +397,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
                   {details}
                 </> : conversations}
               </View>}
+              {participantControls}
               {!!personCard.history && personCard.history.length > 1 && (
                 <View style={styles.summary}>
                   <Text accessibilityRole="header" style={styles.sectionTitle}>名刺・会話の履歴</Text>
@@ -299,14 +406,17 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
                       accessibilityState={{ selected: card.id === item.id }}
                       disabled={saving}
                       onPress={() => {
-                        setSelectedId(item.id); setMeetingId(undefined); setNotice('');
+                        setSelectedId(item.id); setMeetingId(undefined); setDeleteError(''); setNotice('');
                         setPhotoOpen(false); setContactsOpen(false); setPhotoFailed(false);
                         scroll.current?.scrollTo({ y: 0 });
                       }}
                       style={styles.sectionButton}>
                       <View style={{ flex: 1 }}>
                         <Text style={styles.secondary}>{item.lastMetOn.replace(/-/g, '/')}　記録 {personCard.history!.length - index}</Text>
-                        <Text style={styles.body}>{item.name || '氏名未登録'}　{item.company || '会社名未登録'}</Text>
+                        <Text numberOfLines={2} style={styles.body}>
+                          {item.shared ? '共有の会話　' + (item.note?.trim() || '録音・参加者を確認')
+                            : (item.name || '氏名未登録') + '　' + (item.company || '会社名未登録')}
+                        </Text>
                       </View>
                       <Text style={styles.secondary}>{card.id === item.id ? '表示中' : '開く'}</Text>
                     </Pressable>
@@ -357,6 +467,14 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
                   <Text selectable style={styles.body}>{card.phone?.trim() || '未登録'}</Text>
                 </View>
               )}
+              {ownsCard && (
+                <View>
+                  {!!deleteError && <Text accessibilityRole="alert">{deleteError}</Text>}
+                  <Pressable accessibilityRole="button" disabled={saving} onPress={confirmDelete} style={styles.sectionButton}>
+                    <Text style={styles.deleteLabel}>この名刺を削除</Text>
+                  </Pressable>
+                </View>
+              )}
             </ScrollView>
             </>}
           </View>
@@ -367,6 +485,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
 }
 
 const styles = StyleSheet.create({
+  deleteLabel: { fontSize: 17, fontWeight: '600', color: '#992e2e' },
   screen: { flex: 1, backgroundColor: '#f8f7f1' },
   page: { flex: 1, width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: 20 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingVertical: 12 },

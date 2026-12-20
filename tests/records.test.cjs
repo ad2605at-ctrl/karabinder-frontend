@@ -16,7 +16,10 @@ function setup(t) {
     constructor(...parts) { this.uri = path.join(...parts.map(p => typeof p === 'string' ? p : p.uri)); }
     get exists() { return fs.existsSync(this.uri); }
     get name() { return path.basename(this.uri); }
-    delete() { fs.rmSync(this.uri, { recursive: true }); }
+    delete() {
+      if (failAt === 'delete-' + this.name) throw Error('Simulated cleanup failure');
+      fs.rmSync(this.uri, { recursive: true });
+    }
     async move(to) {
       if (failAt === 'move') throw Error('Simulated move failure');
       fs.renameSync(this.uri, to.uri);
@@ -53,6 +56,8 @@ function setup(t) {
     vm.runInNewContext(js, { exports: output, require: name => name === './cardInfo' ? info :
       name === './conversations' ? conversations : ({ Directory, File, Paths: { document: base } }) });
     return {
+      updateParticipants: (...args) => output.updateParticipants(accountKey, ...args),
+      deleteCard: id => output.deleteCard(accountKey, id),
       loadRecords: () => output.loadRecords(accountKey),
       loadPersonLinks: () => output.loadPersonLinks(accountKey),
       savePersonLink: (...args) => output.savePersonLink(accountKey, ...args),
@@ -75,6 +80,198 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+function histories(records, links) {
+  const { collectPeople, buildPersonCards } = require('../src/people.ts');
+  const cards = records.map(record => ({
+    id:record.id, personId:record.personId, capturedAt:record.capturedAt, lastMetOn:record.lastMetOn,
+    isDraft: record.status === 'draft', note: record.note, ...record.cardInfo, record,
+  }));
+  return buildPersonCards(collectPeople(cards,links), cards, links);
+}
+test('PR #53 split participants keep the same recording on reload, rejoin and split again', async t => {
+  const {store,load,clips} = setup(t);
+  for (const id of ['a','b','c']) {
+    await store.saveRecord(id,date,null,[],id,{name:'同名',company:id,job_title:'',email:'',phone:''},undefined,'a');
+  }
+  const move = async (card,from,to,last=false) => store.savePersonLink(card,
+    {personId:to,previousId:from},await store.loadPersonLinks(),last);
+  await move('b','a','local-person-123');
+  await move('c','a','local-person-456');
+  const ids = ['local-person-123','local-person-456'];
+  await store.saveRecord('shared',new Date(date.getTime()+1000),null,clips,'合同会議',undefined,undefined,undefined,ids);
+  const fresh = async () => {
+    const session = load();
+    const {records,unreadable} = await session.loadRecords();
+    assert.equal(unreadable,0);
+    assert.equal(records.filter(r=>r.id==='shared').length,1);
+    assert.equal(fs.readFileSync(session.recordFileUri('shared','audio-0.m4a'),'utf8'),'synthetic-audio');
+    const rows = histories(records,await session.loadPersonLinks());
+    return rows.flatMap(row=>row.history.filter(item=>item.shared).map(()=>row.id)).sort();
+  };
+  assert.deepEqual(await fresh(),ids);
+  assert.deepEqual(await fresh(),ids);
+  await move('b',ids[0],ids[1],true);
+  assert.deepEqual(await fresh(),[ids[1]]);
+  await move('b',ids[1],'local-person-789');
+  assert.deepEqual(await fresh(),[ids[1],'local-person-789']);
+  await store.updateParticipants('shared',['a',ids[1]]);
+  assert.deepEqual(await fresh(),['a',ids[1]]);
+  await store.deleteCard('a');
+  assert.deepEqual(await fresh(),[ids[1]]);
+});
+
+test('a split owner shares the latest original note and recording, not later meetings or card edits', async t => {
+  const {store,load,base,photo,clips} = setup(t);
+  const info = {name:'登録者', company:'A',job_title:'',email:'',phone:''};
+  await store.saveRecord('first',date,null,[],'最初',info);
+  await store.saveRecord('owner',date,photo,clips,'初回',info,undefined,'first');
+  const links = await store.savePersonLink('owner',{previousId:'first',personId:'local-person-22'},new Map());
+  await store.updateParticipants('owner',['first','local-person-22']);
+  await store.updateLocalRecord('owner',{kind:'note',text:'変更したメモ'});
+  await store.updateLocalRecord('owner',{kind:'conversation',value:{met_at:date.toISOString(),summary:'別の会話'}});
+  let rows = histories((await load().loadRecords()).records,links);
+  const guest = rows.find(r=>r.id==='first').history.find(item=>item.shared);
+  assert.equal(guest.note,'変更したメモ');
+  assert.equal(guest.ownerId,'local-person-22');
+  assert.equal(guest.conversations,undefined);
+  assert.equal(guest.serverCardId,undefined);
+  assert.equal(rows.find(r=>r.id==='local-person-22').history.length,1);
+  await store.deleteCard('owner');
+  const fresh = load();
+  rows = histories((await fresh.loadRecords()).records,await fresh.loadPersonLinks());
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].history.find(item=>item.shared).note,'変更したメモ');
+  assert.equal(fs.readFileSync(store.recordFileUri('owner','audio-0.m4a'),'utf8'),'synthetic-audio');
+  const files = fs.readdirSync(path.join(base,'karabinder-accounts','test-1','records','owner'));
+  assert(!files.some(file=>/^edit-|^record.json|^photo.jpg/.test(file)));
+});
+
+test('an unavailable participant never causes automatic removal of a recording', async t => {
+  const {store,load,clips} = setup(t);
+  await store.saveRecord('shared',date,null,clips,'未取得の参加者',undefined,undefined,undefined,['person-101','local-person-offline']);
+  for (let i=0;i<2;i++) assert.equal((await load().loadRecords()).records[0].id,'shared');
+  assert(fs.existsSync(store.recordFileUri('shared','audio-0.m4a')));
+});
+test('deleting one registration removes its media and shadowed drafts across restarts', async t => {
+  const {store, load, base, photo, clips, fail} = setup(t);
+  await store.saveDraft('first', date, photo, clips, '下書き');
+  await store.saveRecord('first', date, photo, clips, '初回');
+  await store.saveRecord('second', date, null, [], '同じ人物の別の名刺', undefined, undefined, 'first');
+  await store.saveDraft('other', date, null, [], '別の下書き');
+  for (const id of ['../first', 'drafts']) await assert.rejects(store.deleteCard(id));
+  fail('move');
+  await assert.rejects(store.deleteCard('first'));
+  assert.equal((await load().loadRecords()).records.find(record => record.id === 'first').note, '初回');
+  fail('delete-.removed-first');
+  await assert.rejects(store.deleteCard('first'));
+  fail('');
+  const fresh = load();
+  const {records, unreadable} = await fresh.loadRecords();
+  assert.equal(unreadable, 0);
+  assert.deepEqual(Array.from(records, r => r.id).sort(), ['other', 'second']);
+  assert.equal(histories(records)[0].history[0].id, 'second');
+  for (const name of ['first', '.removed-first', 'drafts/first']) {
+    assert(!fs.existsSync(path.join(base, 'karabinder-accounts','test-1','records', name)));
+  }
+  await fresh.deleteCard('first'); // retry after an interrupted success
+});
+
+test('deleting a shared card erases card data while other participants retain the same memo and audio', async t => {
+  const {store, load, base, photo, clips, fail} = setup(t);
+  const info = {name:'名刺の氏名', company:'勤務先', job_title:'', email:'', phone:''};
+  await store.saveRecord('guest', date, null, [], '参加者の名刺');
+  await store.saveDraft('owner', date, photo, clips, '以前の下書き');
+  await store.saveRecord('owner', date, photo, clips, '共有メモ', info, undefined, undefined, ['guest']);
+  fail('move');
+  await assert.rejects(store.deleteCard('owner'));
+  assert.equal((await store.loadRecords()).records.find(r => r.id === 'owner').cardInfo.name, info.name);
+  fail('delete-photo.jpg');
+  await assert.rejects(store.deleteCard('owner'));
+  fail('');
+  const {records, unreadable} = await load().loadRecords();
+  assert.equal(unreadable, 0);
+  const people = histories(records);
+  assert.deepEqual(Array.from(people, person => person.id), ['guest']);
+  const shared = people[0].history.find(r => r.id === 'owner').record;
+  assert.equal(shared.note, '共有メモ');
+  assert.equal(shared.cardInfo, undefined);
+  assert.equal(shared.photo, null);
+  assert.equal(fs.readFileSync(store.savedMediaUri(shared, shared.audio[0].file), 'utf8'), 'synthetic-audio');
+  const root = path.join(base, 'karabinder-accounts','test-1','records');
+  assert.deepEqual(fs.readdirSync(path.join(root, 'owner')).sort(), ['audio-0.m4a', 'conversation.json']);
+  assert(!fs.existsSync(path.join(root, 'drafts/owner')));
+  await store.deleteCard('guest');
+  assert.equal((await load().loadRecords()).records.length, 0);
+  assert(!fs.existsSync(path.join(root, 'owner')));
+});
+
+test('participants share one conversation and edits neither copy media nor lose prior data on failure', async t => {
+  const {store,load,photo,clips,base,fail} = setup(t);
+  const info = {name:'Aさん',company:'会社A',job_title:'',email:'a@example.com',phone:''};
+  await store.saveRecord('person-b',date,null,[],'Bの初回',{...info,name:'Bさん'});
+  await store.saveRecord('person-c',date,null,[],'Cの初回',{...info,name:'Cさん'});
+  await store.saveDraft('shared',date,photo,clips,'全員の会話',info,undefined,undefined,undefined,['person-b']);
+  assert.equal((await load().loadRecords()).records.find(r=>r.id==='shared').participantIds[0],'person-b');
+  await store.saveRecord('shared',new Date(date.getTime()+1000),photo,clips,'全員の会話',info,undefined,undefined,['person-b']);
+  let records = (await load().loadRecords()).records;
+  let people = histories(records);
+  const shared = records.find(r=>r.id==='shared');
+  assert.equal(people.find(p=>p.id==='person-b').history[0].record, shared);
+  assert.equal(people.find(p=>p.id==='person-b').name,'Bさん');
+  assert.equal(people.find(p=>p.id==='shared').history[0].record, shared);
+  fail('move');
+  await assert.rejects(store.updateParticipants('shared',['person-c']));
+  assert.equal((await load().loadRecords()).records.find(r=>r.id==='shared').participantIds[0],'person-b');
+  fail('');
+  await store.updateParticipants('shared',['person-c']);
+  records = (await load().loadRecords()).records;
+  people = histories(records);
+  assert.equal(records.length,3);
+  assert.equal(people.find(p=>p.id==='person-b').history.length,1);
+  assert.equal(people.find(p=>p.id==='person-c').history[0].record.note,'全員の会話');
+  assert.equal(people.find(p=>p.id==='person-c').history[0].record,people.find(p=>p.id==='shared').history[0].record);
+  const folder = path.join(base,'karabinder-accounts','test-1','records','shared');
+  assert.equal(fs.readdirSync(folder).filter(n=>n.endsWith('.jpg')||n.endsWith('.m4a')).length,2);
+  assert.equal(fs.readFileSync(path.join(folder,'audio-0.m4a'),'utf8'),'synthetic-audio');
+  await assert.rejects(store.updateParticipants('shared',['person-c','person-c']));
+});
+
+test('a memo and recording without a new card belong only to the selected people', async t => {
+  const {store, load, clips} = setup(t);
+  for (const name of ['A','B','C']) {
+    await store.saveRecord(name, date, null, [], '', {name,company:'会社'+name,email:'',job_title:'',phone:''});
+  }
+  await store.saveRecord('meeting',new Date(date.getTime()+1000),null,clips,'共通の会話',undefined,undefined,undefined,['A','B']);
+  let rows = histories((await load().loadRecords()).records);
+  assert.equal(rows.length,3);
+  assert.equal(rows[0].history[0].record,rows[1].history[0].record);
+  assert.equal(rows[0].history[0].record.note,'共通の会話');
+  assert.equal(rows[2].history.length,1);
+  await assert.rejects(store.updateParticipants('meeting',[]));
+  await assert.rejects(load('test-2').updateParticipants('meeting',['C']));
+  await store.updateParticipants('meeting',['A','C']);
+  rows = histories((await load().loadRecords()).records);
+  assert.equal(rows.find(row=>row.id==='B').history.length,1);
+  assert.equal(rows.find(row=>row.id==='C').history[0].record.audio.length,1);
+  assert.equal(rows.find(row=>row.id==='C').history[0].company,'会社C');
+});
+
+test('a server participant stays linked across offline reloads without leaking the owner card', async t => {
+  const {store,load,photo,clips} = setup(t);
+  const {collectPeople,buildPersonCards} = require('../src/people.ts');
+  await store.saveRecord('local',date,photo,clips,'共有メモ',undefined,undefined,undefined,['server-7']);
+  await store.deleteCard('local');
+  const [record] = (await load().loadRecords()).records;
+  const card = {id:'server-7', name:'B', serverCardId:7, lastMetOn:'2026-12-01', email:'b@example.com'};
+  const people = collectPeople([card]);
+  const shared = buildPersonCards(people,[{record}])[0].history[0];
+  assert.equal(shared.record.note,'共有メモ');
+  assert.equal(shared.email,card.email);
+  assert.equal(shared.serverCardId,undefined);
+  assert.equal(shared.record.photo,null);
+  assert.equal(shared.record.audio.length,1);
+});
+
 test('person links are isolated, atomic and leave the original media, notes, conversations and drafts intact', async t => {
   const {store,load,photo,clips,fail} = setup(t);
   const {collectPeople} = require('../src/people.ts');

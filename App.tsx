@@ -8,11 +8,11 @@ import { ExportScreen } from './src/ExportScreen';
 import { CardFilterScreen, type AppliedFilter } from './src/CardFilterScreen';
 import { emptyFilter, filterLabel, filterPeople } from './src/cardFilters';
 import { sampleCards, type ContactCard } from './src/sampleCards';
-import { loadPersonLinks, loadRecords, PersonLinksChanged, savePersonLink, savedMediaUri, updateLocalIndustry, updateLocalRecord,
-  type SavedRecord } from './src/records';
+import { deleteCard, loadPersonLinks, loadRecords, PersonLinksChanged, savePersonLink, savedMediaUri,
+  updateLocalIndustry, updateLocalRecord, updateParticipants, type SavedRecord } from './src/records';
 import { normalizeIndustry, type CardInfo, type Edit } from './src/cardInfo';
 import { searchCards } from './src/cardSearch';
-import { collectPeople, type PersonLink } from './src/people';
+import { buildPersonCards, collectPeople, participantIndex, type PersonLink } from './src/people';
 import { localDay, type NewConversation } from './src/conversations';
 import { AccountGate } from './src/AccountGate';
 import { loadAccountCards, Unauthorized, type CardHistory, type Session } from './src/session';
@@ -30,7 +30,7 @@ function savedCard(accountKey: string, record: SavedRecord): ContactCard {
     industry: normalizeIndustry(record.cardInfo?.industry),
     thumbnail: record.photo ? { uri: savedMediaUri(accountKey, record, record.photo) } : undefined,
     isDraft: record.status === 'draft',
-    note: record.note,
+    note: record.note, record,
     summary: record.summary,
     conversations: record.conversations,
     lastConversationAt: record.conversations?.[0]?.met_at,
@@ -40,14 +40,14 @@ function savedCard(accountKey: string, record: SavedRecord): ContactCard {
 function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) {
   const day = card.lastMetOn.replace(/-/g, '/');
   const company = card.company ?? '会社名未登録';
-  const name = card.name || '氏名未登録';
+  const name = card.name || (card.isDraft && card.record?.conversationOnly ? '会話の下書き' : '氏名未登録');
   const count = card.history?.length ?? 1;
   return (
     <Pressable
       accessible
       accessibilityRole="button"
       accessibilityLabel={card.isDraft ? `下書き、${name}、${company}、${day}`
-        : `${name}、${company}、${card.dateLabel ?? '最後に会った日'} ${day}、名刺${count}件`}
+        : `${name}、${company}、${card.dateLabel ?? '最後に会った日'} ${day}、履歴${count}件`}
       accessibilityHint={card.isDraft ? '下書きの編集を再開します' : '名刺の詳細を開きます'}
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
@@ -58,7 +58,9 @@ function CardRow({ card, onPress }: { card: ContactCard; onPress: () => void }) 
           <Text style={styles.date}>{card.dateLabel && card.dateLabel + '　'}{day}</Text>
         </View>
         <Text style={styles.name}>{name}</Text>
-        <Text style={styles.company}>{company}</Text>
+        <Text numberOfLines={2} style={styles.company}>
+          {card.isDraft && card.record?.conversationOnly ? card.note?.trim() || '録音あり' : company}
+        </Text>
         {count > 1 && <Text style={styles.date}>名刺・会話の履歴 {count}件</Text>}
       </View>
       {card.thumbnail && (
@@ -130,21 +132,19 @@ function AccountList({ session, signOut, expired }: {
       industry: remote.industry, tags: remote.tags, lastConversationAt: remote.lastConversationAt } : local;
   });
   const people = collectPeople([...localCards, ...remoteOnly], personLinks);
-  const personCards = people.map(person => {
-    const latest = person.cards.reduce((last, card) =>
+  const personCards = buildPersonCards(people, localCards, personLinks).map(person => {
+    const latest = person.history.reduce((last, card) =>
       card.lastConversationAt ? Math.max(last, Date.parse(card.lastConversationAt)) : last, -Infinity);
     const day = Number.isFinite(latest) ? localDay(new Date(latest)) : '';
-    const first = person.cards[0];
     return {
-      ...first, id: person.id, history: person.cards,
-      name: person.cards.find(card => card.name)?.name || '氏名未登録',
-      ...(day >= first.lastMetOn ? { lastMetOn: day, dateLabel: '最後に会った日' } : {}),
+      ...person,
+      ...(day >= person.lastMetOn ? { lastMetOn: day, dateLabel: '最後に会った日' } : {}),
     };
   });
   const completed = [...personCards, ...sampleCards]
     .sort((a, b) => b.lastMetOn.localeCompare(a.lastMetOn));
   const cards = [...localCards.filter(card => card.isDraft), ...completed];
-  const individual = completed.flatMap(person => person.history ?? []);
+  const individual = completed.flatMap(person => person.history?.filter(card => !card.shared) ?? []);
   const results = applied && filterPeople(completed, query, applied.filter, applied.index, applied.history);
   const visible = results ? results.map(({ person, matches }) => {
     const { card, day } = matches[0];
@@ -156,7 +156,8 @@ function AccountList({ session, signOut, expired }: {
     const previousId = String(selectedCard.id);
     // 最初の名刺を分ける場合も、元の人物IDは残りの名刺が使い続ける。
     const personId = targetId ?? 'local-person-' + randomUUID();
-    const next = await savePersonLink(session.accountKey, String(card.id), { previousId, personId }, personLinks);
+    const lastCard = selectedCard.history.filter(item => !item.shared).length === 1;
+    const next = await savePersonLink(session.accountKey, String(card.id), { previousId, personId }, personLinks, lastCard);
     setPersonLinks(next);
     setSelected(undefined);
     setNotice(targetId ? 'この人物に名刺を追加しました' : '名刺を別人に分けました');
@@ -287,7 +288,11 @@ function AccountList({ session, signOut, expired }: {
             keyExtractor={(card) => String(card.id)}
             renderItem={({ item, index }) => <CardRow card={item} onPress={() => {
               if (item.isDraft) {
-                setActiveDraft(records.find(record => record.id === item.id));
+                const draft = records.find(record => record.id === item.id);
+                const index = participantIndex(people, personLinks);
+                setActiveDraft(draft?.participantIds ? { ...draft,
+                  participantIds: [...new Set(draft.participantIds.map(id => index.get(id) ?? id))],
+                } : draft);
                 setRegistrationOpen(true);
               } else {
                 const match = results?.[index]?.matches[0];
@@ -326,6 +331,19 @@ function AccountList({ session, signOut, expired }: {
         expired={expired} onDone={closeRegistration} />}
       {selectedCard && (
           <CardDetailScreen key={selectedCard.id} card={selectedCard} session={session}
+            onUpdateParticipants={async (id, ids) => {
+              const updated = await updateParticipants(session.accountKey, id, ids);
+              setRecords(current => current.map(record => record.id === id
+                ? { ...record, participantIds: updated.participantIds } : record));
+            }}
+            onDelete={async id => {
+              await deleteCard(session.accountKey, id);
+              const result = await loadRecords(session.accountKey);
+              setRecords(result.records);
+              if (result.unreadable) setLoadError('一部の記録を読み込めませんでした。');
+              setSelected(undefined);
+              setNotice('名刺を削除しました');
+            }}
             personActions={{ people, links: personLinks, available: !loading && !loadError, save: changePerson,
               reload: () => { setSelected(undefined); setNotice(''); void reloadRecords(); } }}
             initialCardId={selected?.cardId} initialMeetingId={selected?.meetingId}

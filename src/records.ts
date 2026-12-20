@@ -18,9 +18,16 @@ export type SavedRecord = {
   storageKey?: string;
   cardInfo?: CardInfo;
   personId?: string;
+  participantIds?: string[];
+  cardDeleted?: true;
+  conversationOnly?: boolean;
   serverCardId?: number;
   photoUploaded?: boolean;
 };
+
+function validParticipants(ids: unknown): ids is string[] {
+  return Array.isArray(ids) && ids.every(id => typeof id === 'string' && /^[a-zA-Z0-9-]+$/.test(id)) && new Set(ids).size === ids.length;
+}
 
 function accountDirectory(accountKey: string) {
   if (!/^[a-zA-Z0-9-]+$/.test(accountKey)) throw new Error('アカウントIDが不正です。');
@@ -58,7 +65,9 @@ function hasContent(record: SavedRecord) {
 }
 
 async function readRecord(directory: Directory, id = directory.name, latest = edits(directory)[0]): Promise<SavedRecord> {
-  const metadata = latest ?? new File(directory, 'record.json');
+  const conversation = new File(directory, 'conversation.json');
+  const detached = conversation.exists;
+  const metadata = detached ? conversation : latest ?? new File(directory, 'record.json');
   const record = JSON.parse(await metadata.text()) as SavedRecord;
   if (record.version !== 1 || record.id !== id ||
       typeof record.capturedAt !== 'string' || typeof record.lastMetOn !== 'string' ||
@@ -68,6 +77,9 @@ async function readRecord(directory: Directory, id = directory.name, latest = ed
       (record.conversations !== undefined && (!Array.isArray(record.conversations) ||
         !record.conversations.every(isConversation))) ||
       !validPersonId(record.personId) ||
+      (detached ? record.cardDeleted !== true || record.photo !== null || record.cardInfo !== undefined : record.cardDeleted !== undefined) ||
+      (record.participantIds !== undefined && !validParticipants(record.participantIds)) ||
+      (record.conversationOnly !== undefined && typeof record.conversationOnly !== 'boolean') ||
       (record.serverCardId !== undefined && (!Number.isSafeInteger(record.serverCardId) || record.serverCardId <= 0)) ||
       (record.photoUploaded !== undefined && typeof record.photoUploaded !== 'boolean') ||
       (record.cardInfo !== undefined && !isCardInfo(record.cardInfo))) {
@@ -80,11 +92,11 @@ async function readRecord(directory: Directory, id = directory.name, latest = ed
   }
   const files = record.audio.map(clip => clip.file);
   if (record.photo) files.push(record.photo);
-  if (!hasContent(record) || files.some(name => !new File(directory, name).exists)) {
+  if ((!detached && !hasContent(record)) || files.some(name => !new File(directory, name).exists)) {
     throw new Error('記録のファイルが見つかりません。');
   }
   // #25 の旧形式で保存された業界は、初回編集時に新しい版に引き継ぐ。
-  if (!latest && !record.serverCardId && !record.status) {
+  if (!detached && !latest && !record.serverCardId && !record.status) {
     const industryFile = industryFiles(directory)[0];
     if (industryFile) {
       const industry = JSON.parse(await industryFile.text());
@@ -92,7 +104,111 @@ async function readRecord(directory: Directory, id = directory.name, latest = ed
       record.cardInfo = { ...(record.cardInfo ?? emptyCardInfo), industry };
     }
   }
+  const changes = new Directory(directory, 'participants');
+  if (changes.exists) {
+    const versions = changes.list().filter(item => item instanceof File && /^\d+\.json$/.test(item.name))
+      .sort((a, b) => Number(b.name.slice(0, -5)) - Number(a.name.slice(0, -5)));
+    if (versions.length) {
+      const ids: unknown = JSON.parse(await (versions[0] as File).text());
+      if (!validParticipants(ids)) throw new Error('参加者の情報を読み取れません。');
+      record.participantIds = ids;
+    }
+  }
   return record;
+}
+
+function removeCardFiles(directory: Directory) {
+  for (const file of [...edits(directory), ...industryFiles(directory)]) file.delete();
+  for (const name of ['record.json', 'photo.jpg', '.pending-edit']) {
+    const file = new File(directory, name);
+    if (file.exists) file.delete();
+  }
+}
+
+// Rename first so a partial media cleanup can never expose a half-deleted record.
+async function removeDirectory(accountKey: string, directory: Directory) {
+  const removed = new Directory(root(accountKey), '.removed-' + directory.name);
+  await directory.move(removed);
+  removed.delete();
+}
+
+export async function deleteCard(accountKey: string, id: string) {
+  if (!/^[a-zA-Z0-9-]+$/.test(id) || id.toLowerCase() === 'drafts') throw new Error('記録IDが不正です。');
+  const directory = new Directory(root(accountKey), id);
+  if (!directory.exists) {
+    const removed = new Directory(root(accountKey), '.removed-' + id);
+    if (removed.exists) removed.delete();
+    return;
+  }
+  const record = await readRecord(directory);
+  if (record.serverCardId || record.conversationOnly) throw new Error('端末内の名刺だけを削除できます。');
+  // Completion shadows older draft revisions. Remove those before publishing deletion.
+  const drafts = new Directory(root(accountKey), 'drafts', id);
+  if (drafts.exists) drafts.delete();
+  const links = await loadPersonLinks(accountKey);
+  const { records, unreadable } = await loadRecords(accountKey);
+  const owner = links.get(id)?.personId ?? record.personId ?? id;
+  // サーバーにしか存在しない名刺はローカルの records に現れない。
+  const remaining = new Set(records.filter(other => other.id !== id && !other.status &&
+    !other.cardDeleted && !other.conversationOnly).map(other => links.get(other.id)?.personId ?? other.personId ?? other.id));
+  for (const [key, link] of links) {
+    if (key.startsWith('server-')) remaining.add(link.personId);
+  }
+  const mayRemain = (personId: string) => remaining.has(personId) || /^(server|person)-[0-9]+$/.test(personId);
+  // 読み込み時には会話を削除しない。今回の削除で最後の参照が消えると確認できた場合だけ片付ける。
+  const orphans = !unreadable && !mayRemain(owner) ? records.filter(other => {
+    if (other.status || other.id === id || !(other.cardDeleted || other.conversationOnly)) return false;
+    const readers = new Set(other.participantIds);
+    if (other.cardDeleted && other.personId && (other.personId === owner || mayRemain(other.personId))) {
+      readers.add(other.personId);
+    }
+    return readers.size === 1 && readers.has(owner);
+  }) : [];
+  if (!record.cardDeleted && !record.participantIds?.length) {
+    await removeDirectory(accountKey, directory);
+  } else {
+    if (!record.cardDeleted) {
+      const conversation: SavedRecord = {
+        ...record, personId: owner, cardInfo: undefined, photo: null, cardDeleted: true,
+        conversations: undefined, // 追加の面談は登録時の共有会話とは別の記録。
+      };
+      const pending = new File(directory, '.pending-conversation');
+      await pending.write(JSON.stringify(conversation));
+      await pending.move(new File(directory, 'conversation.json'));
+    }
+    removeCardFiles(directory);
+  }
+  for (const other of orphans) await removeDirectory(accountKey, new Directory(root(accountKey), other.id));
+}
+
+// Metadata revisions share the original conversation ID and media files.
+export async function updateParticipants(accountKey: string, id: string, participantIds: string[]): Promise<SavedRecord> {
+  if (!/^[a-zA-Z0-9-]+$/.test(id) || id === 'drafts' || !validParticipants(participantIds)) throw new Error('参加者IDが不正です。');
+  const directory = new Directory(root(accountKey), id);
+  const record = await readRecord(directory);
+  const links = await loadPersonLinks(accountKey);
+  const owner = links.get(id)?.personId ?? record.personId ?? id;
+  const ids = participantIds.filter(value => value !== owner);
+  if ((record.conversationOnly || record.cardDeleted) && !ids.length) {
+    const ownerExists = record.cardDeleted && (await loadRecords(accountKey)).records.some(other =>
+      !other.status && !other.cardDeleted && !other.conversationOnly &&
+      (links.get(other.id)?.personId ?? other.personId ?? other.id) === owner);
+    if (!ownerExists) throw new Error('参加者を選んでください。');
+  }
+  const changes = new Directory(directory, 'participants');
+  changes.create({ intermediates: true, idempotent: true });
+  const previous = changes.list().filter(item => /^\d+\.json$/.test(item.name)).map(item => Number(item.name.slice(0,-5)));
+  lastRevision = Math.max(Date.now(), lastRevision + 1, ...previous.map(value => value + 1));
+  const key = String(lastRevision);
+  const pending = new File(changes, '.pending-' + key);
+  try {
+    await pending.write(JSON.stringify(ids));
+    await pending.move(new File(changes, key + '.json'));
+  } catch (error) {
+    if (pending.exists) pending.delete();
+    throw error;
+  }
+  return { ...record, participantIds: ids };
 }
 
 function industryFiles(directory: Directory) {
@@ -117,7 +233,7 @@ export async function updateLocalRecord(
   const directory = new Directory(root(accountKey), id);
   const previous = edits(directory);
   const record = await readRecord(directory, id, previous[0]);
-  if (record.status || (record.serverCardId && edit.kind !== 'note') ||
+  if (record.status || record.cardDeleted || record.conversationOnly || (record.serverCardId && edit.kind !== 'note') ||
       (edit.kind === 'note' && edit.id !== undefined)) throw new Error('端末内の編集対象ではありません。');
   if (edit.kind === 'conversation') {
     const items = record.conversations ?? [];
@@ -158,10 +274,11 @@ async function readPersonLinks(latest?: File): Promise<Map<string, PersonLink>> 
   const rows = JSON.parse(await latest.text());
   if (!Array.isArray(rows)) throw new Error('人物の関連付けを読み取れません。');
   for (const row of rows) {
-    const { cardId, personId, previousId } = row ?? {};
+    const { cardId, personId, previousId, participantAliases } = row ?? {};
     if (![cardId, personId, previousId].every(id => typeof id === 'string' && validPersonId(id)) ||
+        (participantAliases !== undefined && !validParticipants(participantAliases)) ||
         links.has(cardId)) throw new Error('人物の関連付けを読み取れません。');
-    links.set(cardId, { personId, previousId });
+    links.set(cardId, { personId, previousId, participantAliases });
   }
   return links;
 }
@@ -175,6 +292,7 @@ export class PersonLinksChanged extends Error {}
 
 export async function savePersonLink(
   accountKey: string, cardId: string, link: PersonLink, expected: ReadonlyMap<string, PersonLink>,
+  lastCard = false,
 ) {
   if (![cardId, link.personId, link.previousId].every(id => typeof id === 'string' && validPersonId(id)) ||
       link.personId === link.previousId) throw new Error('人物の変更先を確認してください。');
@@ -185,7 +303,10 @@ export async function savePersonLink(
   if (links.size !== expected.size || [...links].some(([key, value]) => expected.get(key)?.personId !== value.personId)) {
     throw new PersonLinksChanged();
   }
-  links.set(cardId, link);
+  // 人物の最後の1枚が移るとき、既存の参加者と下書きからも移動先をたどれるようにする。
+  const aliases = new Set(links.get(cardId)?.participantAliases);
+  if (lastCard) aliases.add(link.previousId);
+  links.set(cardId, { ...link, participantAliases: [...aliases] });
   await saveRevision(directory, previous, [...links].map(([cardId, value]) => ({ cardId, ...value })));
   return links;
 }
@@ -245,7 +366,13 @@ export async function loadRecords(accountKey: string) {
   for (const entry of directory.list()) {
     if (!(entry instanceof Directory) || entry.name.startsWith('.pending-') || entry.name === 'drafts') continue;
     try {
-      records.push(await readRecord(entry));
+      if (entry.name.startsWith('.removed-')) {
+        entry.delete();
+        continue;
+      }
+      const record = await readRecord(entry);
+      records.push(record);
+      if (record.cardDeleted) removeCardFiles(entry);
     } catch {
       unreadable += 1;
     }
@@ -276,10 +403,10 @@ export async function loadRecords(accountKey: string) {
 
 export async function saveRecord(
   accountKey: string, id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note = '',
-  cardInfo?: CardInfo, serverCardId?: number, personId?: string,
+  cardInfo?: CardInfo, serverCardId?: number, personId?: string, participantIds: string[] = [],
 ): Promise<SavedRecord> {
   const directory = root(accountKey);
-  const saved = await writeRecord(directory, id, id, capturedAt, photoUri, audio, note, cardInfo, { serverCardId, personId });
+  const saved = await writeRecord(directory, id, id, capturedAt, photoUri, audio, note, cardInfo, { serverCardId, personId, participantIds });
   // 完成版の公開後だけ、この登録の一時コピーを解放する。
   const drafts = new Directory(directory, 'drafts', id);
   try {
@@ -293,7 +420,7 @@ export async function saveRecord(
 let lastRevision = 0;
 export async function saveDraft(
   accountKey: string, id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note: string,
-  cardInfo?: CardInfo, serverCardId?: number, photoUploaded?: boolean, personId?: string,
+  cardInfo?: CardInfo, serverCardId?: number, photoUploaded?: boolean, personId?: string, participantIds: string[] = [],
 ): Promise<SavedRecord> {
   if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('記録IDが不正です。');
   const directory = new Directory(root(accountKey), 'drafts', id);
@@ -302,15 +429,17 @@ export async function saveDraft(
   lastRevision = Math.max(Date.now(), lastRevision + 1, ...previous.map(value => value + 1));
   const revision = String(lastRevision);
   const record = await writeRecord(directory, revision, id, capturedAt, photoUri, audio, note, cardInfo,
-    { serverCardId, photoUploaded, personId });
+    { serverCardId, photoUploaded, personId, participantIds });
   return { ...record, status: 'draft', storageKey: 'drafts/' + id + '/' + revision };
 }
 
 async function writeRecord(
   directory: Directory, key: string, id: string, capturedAt: Date,
   photoUri: string | null, audio: AudioClip[], note: string, cardInfo: CardInfo | undefined,
-  links: Pick<SavedRecord, 'serverCardId' | 'photoUploaded' | 'personId'>,
+  links: Pick<SavedRecord, 'serverCardId' | 'photoUploaded' | 'personId' | 'participantIds'>,
 ): Promise<SavedRecord> {
+  if (!validParticipants(links.participantIds)) throw new Error('参加者IDが不正です。');
+  const participantIds = links.participantIds.filter(person => person !== (links.personId ?? id));
   if (!validPersonId(links.personId)) throw new Error('人物IDが不正です。');
   if (!/^[a-zA-Z0-9-]+$/.test(id) || (!photoUri && audio.length === 0 && !note.trim() && !cardInfo?.name.trim() && !cardInfo?.email.trim())) {
     throw new Error('保存する写真または音声が必要です。');
@@ -324,6 +453,8 @@ async function writeRecord(
   pending.create();
   const record: SavedRecord = {
     version: 1, id, capturedAt: capturedAt.toISOString(), note, cardInfo, ...links,
+    participantIds,
+    conversationOnly: participantIds.length > 0 && !photoUri && !cardInfo?.name.trim() && !cardInfo?.email.trim(),
     lastMetOn: [
       capturedAt.getFullYear(), String(capturedAt.getMonth() + 1).padStart(2, '0'),
       String(capturedAt.getDate()).padStart(2, '0'),
