@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FlatList, Image, Pressable, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { randomUUID } from 'expo-crypto';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
 import { ExportScreen } from './src/ExportScreen';
 import { CardFilterScreen, type AppliedFilter } from './src/CardFilterScreen';
 import { emptyFilter, filterLabel, filterPeople } from './src/cardFilters';
 import { sampleCards, type ContactCard } from './src/sampleCards';
-import { loadRecords, savedMediaUri, updateLocalIndustry, updateLocalRecord, type SavedRecord } from './src/records';
+import { loadPersonLinks, loadRecords, PersonLinksChanged, savePersonLink, savedMediaUri, updateLocalIndustry, updateLocalRecord,
+  type SavedRecord } from './src/records';
 import { normalizeIndustry, type CardInfo, type Edit } from './src/cardInfo';
 import { searchCards } from './src/cardSearch';
-import { collectPeople } from './src/people';
+import { collectPeople, type PersonLink } from './src/people';
 import { localDay, type NewConversation } from './src/conversations';
 import { AccountGate } from './src/AccountGate';
 import { loadAccountCards, Unauthorized, type CardHistory, type Session } from './src/session';
@@ -86,6 +88,7 @@ function AccountList({ session, signOut, expired }: {
   const [selected, setSelected] = useState<{ id: ContactCard['id']; cardId?: ContactCard['id']; meetingId?: number }>();
   const [records, setRecords] = useState<SavedRecord[]>([]);
   const [serverCards, setServerCards] = useState<ContactCard[]>([]);
+  const [personLinks, setPersonLinks] = useState(new Map<string, PersonLink>());
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
@@ -94,7 +97,9 @@ function AccountList({ session, signOut, expired }: {
     const current = ++generation.current;
     setLoading(true);
     setLoadError('');
-    const [local, remote] = await Promise.allSettled([loadRecords(session.accountKey), loadAccountCards(session)]);
+    const [local, remote, links] = await Promise.allSettled([
+      loadRecords(session.accountKey), loadAccountCards(session), loadPersonLinks(session.accountKey),
+    ]);
     if (current !== generation.current) return;
     if (remote.status === 'rejected' && remote.reason instanceof Unauthorized) { expired(); return; }
     const errors: string[] = [];
@@ -104,6 +109,8 @@ function AccountList({ session, signOut, expired }: {
     } else errors.push('端末の記録を読み込めませんでした。');
     if (remote.status === 'fulfilled') setServerCards(remote.value);
     else errors.push('サーバーの名刺を取得できませんでした。');
+    if (links.status === 'fulfilled') setPersonLinks(links.value);
+    else errors.push('人物の関連付けを読み込めませんでした。');
     setLoadError(errors.join(' '));
     setLoading(false);
   }, [session, expired]);
@@ -119,10 +126,10 @@ function AccountList({ session, signOut, expired }: {
     const remote = record.serverCardId && !local.isDraft ? byServerId.get(record.serverCardId) : undefined;
     // OCR確定後はサーバーの訂正を優先し、端末の写真・録音・メモと人物IDを維持する。
     return remote ? { ...local, name: remote.name, company: remote.company, department: remote.department,
-      jobTitle: remote.jobTitle, email: remote.email, phone: remote.phone,
+      jobTitle: remote.jobTitle, email: remote.email, phone: remote.phone, serverPersonId: remote.serverPersonId,
       industry: remote.industry, tags: remote.tags, lastConversationAt: remote.lastConversationAt } : local;
   });
-  const people = collectPeople([...localCards, ...remoteOnly]);
+  const people = collectPeople([...localCards, ...remoteOnly], personLinks);
   const personCards = people.map(person => {
     const latest = person.cards.reduce((last, card) =>
       card.lastConversationAt ? Math.max(last, Date.parse(card.lastConversationAt)) : last, -Infinity);
@@ -144,6 +151,17 @@ function AccountList({ session, signOut, expired }: {
     return { ...card, id: person.id, history: person.history, lastMetOn: day, dateLabel: '一致した日' };
   }) : searchCards(cards, query);
   const selectedCard = completed.find(card => card.id === selected?.id);
+  async function changePerson(card: ContactCard, targetId: string | null) {
+    if (!selectedCard?.history?.some(item => item.id === card.id)) throw new PersonLinksChanged();
+    const previousId = String(selectedCard.id);
+    // 最初の名刺を分ける場合も、元の人物IDは残りの名刺が使い続ける。
+    const personId = targetId ?? 'local-person-' + randomUUID();
+    const next = await savePersonLink(session.accountKey, String(card.id), { previousId, personId }, personLinks);
+    setPersonLinks(next);
+    setSelected(undefined);
+    setNotice(targetId ? 'この人物に名刺を追加しました' : '名刺を別人に分けました');
+    list.current?.scrollToOffset({ offset: 0, animated: false });
+  }
   function applyFilter(value?: AppliedFilter) {
     setApplied(value);
     setFilterOpen(false);
@@ -308,6 +326,8 @@ function AccountList({ session, signOut, expired }: {
         expired={expired} onDone={closeRegistration} />}
       {selectedCard && (
           <CardDetailScreen key={selectedCard.id} card={selectedCard} session={session}
+            personActions={{ people, links: personLinks, available: !loading && !loadError, save: changePerson,
+              reload: () => { setSelected(undefined); setNotice(''); void reloadRecords(); } }}
             initialCardId={selected?.cardId} initialMeetingId={selected?.meetingId}
             addLocalConversation={addLocalConversation} reflectHistory={reflectHistory} reflectTags={reflectTags}
             saveLocalEdit={saveLocalEdit} reflectServerInfo={reflectServerInfo}

@@ -54,6 +54,8 @@ function setup(t) {
       name === './conversations' ? conversations : ({ Directory, File, Paths: { document: base } }) });
     return {
       loadRecords: () => output.loadRecords(accountKey),
+      loadPersonLinks: () => output.loadPersonLinks(accountKey),
+      savePersonLink: (...args) => output.savePersonLink(accountKey, ...args),
       saveTags: (...args) => output.saveConversationTags(accountKey, ...args),
       loadTags: (...args) => output.loadConversationTags(accountKey, ...args),
       loadTagIndex: () => output.loadTagIndex(accountKey),
@@ -73,6 +75,38 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+test('person links are isolated, atomic and leave the original media, notes, conversations and drafts intact', async t => {
+  const {store,load,photo,clips,fail} = setup(t);
+  const {collectPeople} = require('../src/people.ts');
+  for (const id of ['a','b','c']) await store.saveRecord(id,date,photo,clips,id,undefined,undefined,'a');
+  await store.saveDraft('draft',date,null,[],'draft',undefined,undefined,false,'a');
+  await store.updateLocalRecord('a',{kind:'conversation',value:{met_at:date.toISOString(),summary:'初回'}});
+  const before = await store.loadRecords();
+  const empty = await store.loadPersonLinks();
+  const separate = {personId:'local-person-new',previousId:'a'};
+  await store.savePersonLink('a',separate,empty);
+  assert.equal((await load('test-2').loadPersonLinks()).size,0);
+  const saved = await load().loadPersonLinks();
+  const cards = before.records.map(record => ({...record,isDraft:record.status==='draft'}));
+  const people = collectPeople(cards,saved);
+  assert.equal(people.length,2);
+  assert.equal(people.find(p=>p.id==='a').cards.length,2);
+  assert.equal(people.find(p=>p.id===separate.personId).cards[0].conversations[0].summary,'初回');
+  await assert.rejects(store.savePersonLink('b',separate,empty), {name:'Error'});
+  await assert.rejects(store.savePersonLink('../bad',separate,saved));
+  const rejoin = {personId:'a',previousId:separate.personId};
+  for (const step of ['write','move']) {
+    fail(step);
+    await assert.rejects(store.savePersonLink('a',rejoin,saved));
+    assert.equal((await load().loadPersonLinks()).get('a').personId,separate.personId);
+  }
+  fail('');
+  await store.savePersonLink('a',rejoin,saved);
+  assert.equal(collectPeople(cards,await load().loadPersonLinks())[0].cards.length,3);
+  assert.deepEqual(await store.loadRecords(),before);
+  assert.equal(fs.readFileSync(store.recordFileUri('a','photo.jpg'),'utf8'),'synthetic-photo');
+  assert.equal(fs.readFileSync(store.recordFileUri('a','audio-0.m4a'),'utf8'),'synthetic-audio');
+});
 test('adjacent hashtags after Japanese text produce separate candidates without spaces', () => {
   const {tagSuggestions} = require('../src/conversations.ts');
   const expected = ['二重入力', '在庫管理'];

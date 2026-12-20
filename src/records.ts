@@ -1,4 +1,5 @@
 import { Directory, File, Paths } from 'expo-file-system';
+import type { PersonLink } from './people';
 import { isConversation, newestFirst, validTag, type Conversation, type NewConversation } from './conversations';
 import { emptyCardInfo, isCardInfo, normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 
@@ -148,6 +149,45 @@ async function saveRevision(directory: Directory, previous: File[], data: unknow
   for (const file of previous) {
     try { file.delete(); } catch { /* 古い版が残っても最新の版を優先する。 */ }
   }
+}
+
+// APIだけにある名刺も扱えるよう、名刺本体には書き込まず、変更した所属だけを保存する。
+async function readPersonLinks(latest?: File): Promise<Map<string, PersonLink>> {
+  const links = new Map<string, PersonLink>();
+  if (!latest) return links;
+  const rows = JSON.parse(await latest.text());
+  if (!Array.isArray(rows)) throw new Error('人物の関連付けを読み取れません。');
+  for (const row of rows) {
+    const { cardId, personId, previousId } = row ?? {};
+    if (![cardId, personId, previousId].every(id => typeof id === 'string' && validPersonId(id)) ||
+        links.has(cardId)) throw new Error('人物の関連付けを読み取れません。');
+    links.set(cardId, { personId, previousId });
+  }
+  return links;
+}
+
+export async function loadPersonLinks(accountKey: string) {
+  const directory = new Directory(accountDirectory(accountKey), 'person-links');
+  return readPersonLinks(directory.exists ? edits(directory)[0] : undefined);
+}
+
+export class PersonLinksChanged extends Error {}
+
+export async function savePersonLink(
+  accountKey: string, cardId: string, link: PersonLink, expected: ReadonlyMap<string, PersonLink>,
+) {
+  if (![cardId, link.personId, link.previousId].every(id => typeof id === 'string' && validPersonId(id)) ||
+      link.personId === link.previousId) throw new Error('人物の変更先を確認してください。');
+  const directory = new Directory(accountDirectory(accountKey), 'person-links');
+  if (!directory.exists) directory.create({ intermediates: true });
+  const previous = edits(directory);
+  const links = await readPersonLinks(previous[0]);
+  if (links.size !== expected.size || [...links].some(([key, value]) => expected.get(key)?.personId !== value.personId)) {
+    throw new PersonLinksChanged();
+  }
+  links.set(cardId, link);
+  await saveRevision(directory, previous, [...links].map(([cardId, value]) => ({ cardId, ...value })));
+  return links;
 }
 
 // サーバーの会話IDと端末の会話IDは別の体系。登録時の記録（0）はOCR名刺でも端末に属する。
