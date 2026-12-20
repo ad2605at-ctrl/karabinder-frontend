@@ -149,6 +149,9 @@ test('registration, drafts, candidates, participant changes and deletion', async
     await press('完了');
     assert.equal(saved.filter(r=>r.id==='record-1').length,1);assert.equal(saved[0].status,undefined);
     assert.equal(saved[0].participantIds.join(','),'B');assert.equal(saved[0].audio.length,1);
+    const matchedPeople=()=>ui.root.findAll(n=>n.type?.name==='CardRow').map(n=>n.props.card.name).sort();
+    await input('氏名・会社名・会話で検索','A・Bの会話');
+    assert.deepEqual(matchedPeople(),['A','B']);
     await row('B');assert(has('B'));assert(has('A・Bの会話'));
     assert(!button('編集') && !button('＋ 会話を追加'));
     assert(!scope().findAllByType('Text').some(node=>text(node)==='人物の整理'));
@@ -159,6 +162,8 @@ test('registration, drafts, candidates, participant changes and deletion', async
     assert(has('参加者を保存できませんでした。もう一度お試しください。'));
     assert.equal(saved.find(r=>r.id==='record-1').participantIds.join(','),'B');
     failUpdate=false;await press('参加者を保存');assert(!has('A・Bの会話'));await press('戻る');
+    assert.deepEqual(matchedPeople(),['A','C']);
+    await input('氏名・会社名・会話で検索','');
     await row('C');assert(has('C'));assert(has('A・Bの会話'));await press('戻る');
     await press('＋ 登録');await press('名刺情報');await input('氏名','A');
     await press('この人物に追加');await press('メモ・その他');await input('会話のメモ','再会');

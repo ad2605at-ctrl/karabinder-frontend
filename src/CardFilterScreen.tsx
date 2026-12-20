@@ -2,13 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { emptyFilter, filterChoices, filterDay, filterLabel, needsMeetings,
-  type CardFilter, type MeetingDates, type TagIndex } from './cardFilters';
+  type AppliedFilter, type CardFilter, type MeetingDates, type TagIndex } from './cardFilters';
 import { localDay, normalizeTag } from './conversations';
 import { loadTagIndex } from './records';
 import { loadMeetingDates, Unauthorized, type Session } from './session';
 import type { ContactCard } from './sampleCards';
-
-export type AppliedFilter = { filter: CardFilter; index: TagIndex; history: MeetingDates };
 
 export function CardFilterScreen({ session, cards, initial, apply, cancel, expired }: {
   session: Session; cards: ContactCard[]; initial: CardFilter;

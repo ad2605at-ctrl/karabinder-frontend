@@ -1,6 +1,7 @@
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import type { ContactCard } from './sampleCards';
+import type { ConversationHit } from './cardSearch';
 import { isConversation, localDay, newestFirst, validTag, type Conversation, type NewConversation } from './conversations';
 import { contactFields, isPendingName, normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 
@@ -150,6 +151,40 @@ export async function loadMeetingDates(session: Session, cardId: number, signal:
     throw new Error('会話履歴を確認できませんでした。');
   }
   return items.map(({ id, met_at }: Conversation) => ({ id, met_at }));
+}
+
+export async function searchConversations(session: Session, query: string, signal: AbortSignal, needDates: boolean) {
+  // 検索APIのOllama待ち上限は30秒。端末側で先にタイムアウトさせない。
+  const rows = await request('/search?q=' + encodeURIComponent(query) + '&limit=50',
+    { headers: bearer(session.token), signal }, 40000);
+  const hits = new Map<number, ConversationHit>();
+  const invalid = new Error('検索結果を読み取れませんでした。');
+  if (!Array.isArray(rows) || rows.length > 50) throw invalid;
+  for (const row of rows) {
+    const id = row?.card?.id;
+    const match = row?.match;
+    if (!Number.isSafeInteger(id) || id < 1 || hits.has(id) ||
+        !Number.isSafeInteger(match?.conversation_id) || match.conversation_id < 1 ||
+        !['summary', 'pain_point'].includes(match.kind) || typeof match.text !== 'string' ||
+        !match.text.trim()) throw invalid;
+    hits.set(id, { meetingId: match.conversation_id, label: match.kind === 'summary' ? '関連する要約' : '関連する課題',
+      text: match.text.trim().replace(/\s+/g, ' '), rank: hits.size });
+  }
+  // 検索結果には会話日時がない。期間指定時だけ該当会話の日付を確認する。
+  if (needDates) {
+    const entries = hits.entries();
+    async function read() {
+      for (const [id, hit] of entries) {
+        if (signal.aborted) return;
+        const dates = await loadMeetingDates(session, id, signal);
+        const meeting = dates.find(item => item.id === hit.meetingId);
+        if (meeting) hit.day = localDay(new Date(meeting.met_at));
+        else hits.delete(id);
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, hits.size) }, read));
+  }
+  return hits;
 }
 
 export async function loadCardHistory(session: Session, id: number, signal?: AbortSignal): Promise<CardHistory> {
