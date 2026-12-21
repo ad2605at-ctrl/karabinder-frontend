@@ -20,7 +20,7 @@ export function DetailEditor({ card, detail, save, cancel, expired, saving, setS
     job_title: card.jobTitle ?? '', email: card.email ?? '', phone: card.phone ?? '',
   };
   const title = !draft ? '編集する項目' : draft.kind === 'card' ? '名刺情報' :
-    draft.kind === 'summary' ? '会話の要約' : draft.id ? '名刺のメモ' : '自分のメモ';
+    draft.kind === 'summary' ? '会話の要約' : draft.conversation ? '会話のメモ' : draft.id ? '名刺のメモ' : '自分のメモ';
   const serverTarget = card.serverCardId && (draft?.kind === 'card' || draft?.id);
 
   async function submit() {
@@ -38,7 +38,7 @@ export function DetailEditor({ card, detail, save, cancel, expired, saving, setS
         return;
       }
       edit = { kind: 'card', info: next };
-    } else if (draft.kind === 'note' && draft.id && !draft.text.trim()) {
+    } else if (draft.kind === 'note' && draft.id && !draft.conversation && !draft.text.trim()) {
       setError('名刺のメモを入力してください。');
       return;
     }
@@ -62,7 +62,7 @@ export function DetailEditor({ card, detail, save, cancel, expired, saving, setS
 
   function option(label: string, preview: string, edit: Edit) {
     return (
-      <Pressable accessibilityRole="button" key={edit.kind + '-' + (edit.kind === 'card' ? '' : edit.id)}
+      <Pressable accessibilityRole="button" key={edit.kind + '-' + (edit.kind === 'card' ? '' : (edit.conversation ? 'meeting-' : '') + edit.id)}
         style={styles.option} onPress={() => setDraft(edit)}>
         <Text style={styles.label}>{label}</Text>
         <Text numberOfLines={2} style={styles.preview}>{preview || '未入力'}</Text>
@@ -91,19 +91,22 @@ export function DetailEditor({ card, detail, save, cancel, expired, saving, setS
             '会話の要約 ' + (index + 1) + '　' + conversationDate(item.met_at) + ' ' + (item.event_name ?? ''),
             item.summary ?? '', { kind: 'summary', id: item.id, text: item.summary ?? '' }))}
           {detail ? <>
+            {detail.conversations.map((item, index) => item.note !== undefined && option(
+              '会話のメモ ' + (index + 1) + '　' + conversationDate(item.met_at) + ' ' + (item.event_name ?? ''),
+              item.note ?? '', { kind: 'note', id: item.id, text: item.note ?? '', conversation: true }))}
             {!detail.conversations.length && <Text style={styles.preview}>サーバーに編集できる会話はありません。</Text>}
             {detail.notes.map((item, index) => option('名刺のメモ ' + (index + 1), item.body,
               { kind: 'note', id: item.id, text: item.body }))}
           </> : option(card.conversations?.length ? '登録時の要約' : '会話の要約', card.summary ?? '',
             { kind: 'summary', text: card.summary ?? '' })}
-          {card.localRecordId && option('自分のメモ', card.note ?? '', { kind: 'note', text: card.note ?? '' })}
+          {card.localRecordId && !card.record?.sync && option('自分のメモ', card.note ?? '', { kind: 'note', text: card.note ?? '' })}
         </> : <>
           <Text style={styles.preview}>{serverTarget ? 'サーバーに保存' : 'この端末に保存'}</Text>
           {draft.kind === 'card'
             ? <ContactFields value={draft.info} disabled={saving} onChange={info => setDraft({ kind: 'card', info })} />
             : <TextInput accessibilityLabel={title} multiline textAlignVertical="top" style={styles.input}
               editable={!saving} value={draft.text} onChangeText={text => setDraft({ ...draft, text })}
-              maxLength={draft.kind === 'note' && draft.id ? 10000 : undefined} />}
+              maxLength={draft.kind === 'note' && draft.id && !draft.conversation ? 10000 : undefined} />}
         </>}
       </ScrollView>
     </View>

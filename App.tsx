@@ -5,6 +5,8 @@ import { randomUUID } from 'expo-crypto';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
 import { UnassignedConversations } from './src/ServerCardDeletion';
+import { SyncScreen } from './src/SyncScreen';
+import { syncLabel } from './src/cloudSync';
 import { PendingActions, pendingActions, type ActionManager } from './src/NextActions';
 import { ExportScreen } from './src/ExportScreen';
 import { CardFilterScreen } from './src/CardFilterScreen';
@@ -64,6 +66,7 @@ function CardRow({ card, excerpt, onPress }: { card: ContactCard; excerpt?: stri
           {card.isDraft && card.record?.conversationOnly ? card.note?.trim() || '録音あり' : company}
         </Text>
         {count > 1 && <Text style={styles.date}>名刺・会話の履歴 {count}件</Text>}
+        {!!card.record && !card.isDraft && !card.shared && <Text style={styles.date}>{syncLabel(card.record)}</Text>}
         {!!excerpt && <Text numberOfLines={3} style={styles.excerpt}>{excerpt}</Text>}
       </View>
       {card.thumbnail && (
@@ -98,6 +101,7 @@ function AccountList({ session, signOut, expired }: {
   const [personLinks, setPersonLinks] = useState(new Map<string, PersonLink>());
   const [showPending, setShowPending] = useState(false);
   const [showUnassigned, setShowUnassigned] = useState(false);
+  const [showSync, setShowSync] = useState(false);
   const [hasServerList, setHasServerList] = useState(false);
   const [actions, setActions] = useState<ActionManager['items']>([]);
   const [actionError, setActionError] = useState(false);
@@ -156,7 +160,7 @@ function AccountList({ session, signOut, expired }: {
     const local = savedCard(session.accountKey, record);
     const remote = record.serverCardId && !local.isDraft ? byServerId.get(record.serverCardId) : undefined;
     // 別端末で削除された名刺は一覧に復元しない。取得結果だけでファイルを消さない。
-    if (hasServerList && record.serverCardId && !local.isDraft && !remote) {
+    if (hasServerList && record.serverCardId && !local.isDraft && !remote && (!record.sync || record.sync.complete)) {
       return savedCard(session.accountKey, detachedRecord(record));
     }
     // OCR確定後はサーバーの訂正を優先し、端末の写真・録音・メモと人物IDを維持する。
@@ -346,8 +350,17 @@ function AccountList({ session, signOut, expired }: {
       <SafeAreaView style={styles.screen}>
         <StatusBar barStyle="dark-content" />
         <View style={styles.page}>
-          {showUnassigned ? <UnassignedConversations session={session} expired={expired} people={people}
-            local={localCards.filter(card => !card.isDraft && (card.record?.cardDeleted || card.record?.conversationOnly)
+          {showSync ? <SyncScreen records={localCards.flatMap(card => card.record ? [card.record] : [])} people={people} links={personLinks}
+            session={session} expired={expired} reload={reloadRecords}
+            update={saved => {
+              if (saved.serverCardId && !byServerId.has(saved.serverCardId)) {
+                setServerCards(current => [savedCard(session.accountKey, saved), ...current]);
+              }
+              setRecords(current => current.map(row => row.id === saved.id ? saved : row));
+            }}
+            close={() => { setShowSync(false); search.change(''); setApplied(undefined); void reloadRecords(); }} />
+          : showUnassigned ? <UnassignedConversations session={session} expired={expired} people={people}
+            local={localCards.filter(card => !card.isDraft && !card.record?.sync?.complete && (card.record?.cardDeleted || card.record?.conversationOnly)
               && (card.note || card.summary || card.audioClips?.length)
               && !personCards.some(person => person.history.some(entry => entry.id === card.id)))}
             close={() => { setShowUnassigned(false); void reloadRecords(); }} />
@@ -453,6 +466,10 @@ function AccountList({ session, signOut, expired }: {
             )}
           />
           <View style={styles.footer}>
+            <Pressable accessibilityRole="button" disabled={loading} style={styles.retry}
+              onPress={() => { setNotice(''); setShowSync(true); }}>
+              <Text style={styles.exportLabel}>同期</Text>
+            </Pressable>
             <Pressable accessibilityRole="button" disabled={loading} style={styles.exportButton}
               onPress={() => { setNotice(''); setExportOpen(true); }}>
               <Text style={styles.exportLabel}>CSV出力</Text>

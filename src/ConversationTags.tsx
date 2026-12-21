@@ -13,7 +13,10 @@ export function ConversationTags({ session, expired, card, meeting, cardTags, on
   saving: boolean; setSaving: (value: boolean) => void;
 }) {
   const serverId = meeting.id > 0 ? card.serverCardId : undefined;
-  const cardKey = serverId ? 'server-' + serverId : 'local-' + card.id;
+  const localId = card.record?.sync?.complete
+    ? card.record.sync.meetings.find(row => row.serverId === meeting.id)?.localId : undefined;
+  const cardKey = serverId && localId === undefined ? 'server-' + serverId : 'local-' + card.id;
+  const storageId = localId ?? meeting.id;
   const [local, setLocal] = useState<string[]>();
   const remote = serverId ? meeting.tags : undefined;
   const confirmed = remote?.map(tag => tag.name) ?? [];
@@ -31,13 +34,13 @@ export function ConversationTags({ session, expired, card, meeting, cardTags, on
   useEffect(() => {
     let active = true;
     setError('');
-    loadConversationTags(session.accountKey, cardKey, meeting.id).then(tags => {
+    loadConversationTags(session.accountKey, cardKey, storageId).then(tags => {
       if (active) setLocal(tags);
     }).catch(() => {
       if (active) setError('課題タグを読み込めませんでした。');
     });
     return () => { active = false; };
-  }, [session.accountKey, cardKey, meeting.id, attempt]);
+  }, [session.accountKey, cardKey, storageId, attempt]);
 
   function edit(value?: string[]) {
     setError('');
@@ -97,16 +100,16 @@ export function ConversationTags({ session, expired, card, meeting, cardTags, on
         // 旧版の端末タグは、利用者の確定とサーバーの保存確認が済むまで保持する。
         if (local?.length) {
           try {
-            await saveConversationTags(session.accountKey, cardKey, meeting.id, []);
+            await saveConversationTags(session.accountKey, cardKey, storageId, []);
             setLocal([]);
-            onSaved(cardKey, meeting.id, []);
+            onSaved(cardKey, storageId, []);
           } catch {
             setError('以前の端末タグが残っています。もう一度編集して保存してください。');
           }
         }
       } else if (draft) {
-        await saveConversationTags(session.accountKey, cardKey, meeting.id, draft);
-        onSaved(cardKey, meeting.id, draft);
+        await saveConversationTags(session.accountKey, cardKey, storageId, draft);
+        onSaved(cardKey, storageId, draft);
         setLocal(draft);
         edit();
         setNotice('この会話の課題タグを端末に保存しました。');

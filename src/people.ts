@@ -85,7 +85,7 @@ export function buildPersonCards(people: Person[], local: ContactCard[], links: 
   const index = participantIndex(people, links);
   for (const item of local) {
     const { record } = item;
-    if (!record || item.isDraft) continue;
+    if (!record || item.isDraft || record.sync?.complete) continue;
     const owner = record.conversationOnly ? undefined :
       owners.get(record.id) ?? links.get(record.id)?.personId ?? record.personId ?? record.id;
     const targets = new Set(record.participantIds?.map(id => index.get(id) ?? id));

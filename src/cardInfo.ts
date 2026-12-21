@@ -12,7 +12,7 @@ export const emptyCardInfo: CardInfo = { name: '', company: '', job_title: '', e
 
 export type Edit =
   | { kind: 'card'; info: CardInfo }
-  | { kind: 'note' | 'summary'; text: string; id?: number };
+  | { kind: 'note' | 'summary'; text: string; id?: number; conversation?: boolean };
 
 export const contactFields = [
   { key: 'name', label: '氏名' }, { key: 'company', label: '会社名' },

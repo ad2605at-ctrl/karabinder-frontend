@@ -4,6 +4,20 @@ import { isConversation, newestFirst, parseMeeting, validTag, type Conversation,
 import { emptyCardInfo, isCardInfo, normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 
 export type AudioClip = { uri: string; durationMillis: number };
+// 操作ごとのキーを送信前に保存する。登録時の会話の localId は 0。
+export type SyncPlan = {
+  startedAt: number;
+  cardKey?: string;
+  photoKey?: string;
+  target?: { cardId: number; personId: number };
+  createdPersonId?: number;
+  guestIds: number[];
+  missingGuestId?: number;
+  meetings: { localId: number; key: string; serverId?: number }[];
+  audioKeys: string[];
+  uploaded: number;
+  complete: boolean;
+};
 export type SavedRecord = {
   version: 1;
   id: string;
@@ -24,10 +38,27 @@ export type SavedRecord = {
   serverCardId?: number;
   reservedPersonId?: number;
   photoUploaded?: boolean;
+  sync?: SyncPlan;
 };
 
 function validParticipants(ids: unknown): ids is string[] {
   return Array.isArray(ids) && ids.every(id => typeof id === 'string' && /^[a-zA-Z0-9-]+$/.test(id)) && new Set(ids).size === ids.length;
+}
+
+function validSync(plan: SyncPlan, record: SavedRecord) {
+  const id = (value: number) => Number.isSafeInteger(value) && value > 0;
+  if (!plan || !Number.isFinite(plan.startedAt) || typeof plan.complete !== 'boolean' ||
+      !Array.isArray(plan.guestIds) || !plan.guestIds.every(id) || new Set(plan.guestIds).size !== plan.guestIds.length ||
+      (plan.missingGuestId !== undefined && !plan.guestIds.includes(plan.missingGuestId)) ||
+      !Array.isArray(plan.meetings) || !plan.meetings.every(task => task && (task.localId === 0 || id(task.localId)) &&
+        ((!plan.complete && task.serverId === undefined) || (task.serverId !== undefined && id(task.serverId)))) ||
+      !Number.isInteger(plan.uploaded) || plan.uploaded < 0 || plan.uploaded > record.audio.length ||
+      !Array.isArray(plan.audioKeys) || plan.audioKeys.length !== record.audio.length ||
+      (plan.target !== undefined && !(plan.target && id(plan.target.personId) && id(plan.target.cardId)))) return false;
+  const keys = [...plan.audioKeys, ...plan.meetings.map(task => task.key)];
+  if (plan.cardKey !== undefined) keys.push(plan.cardKey);
+  if (plan.photoKey !== undefined) keys.push(plan.photoKey);
+  return keys.every(key => typeof key === 'string' && key.length > 0) && new Set(keys).size === keys.length;
 }
 
 function accountDirectory(accountKey: string) {
@@ -84,6 +115,7 @@ async function readRecord(directory: Directory, id = directory.name, latest = ed
       (record.serverCardId !== undefined && (!Number.isSafeInteger(record.serverCardId) || record.serverCardId <= 0)) ||
       (record.reservedPersonId !== undefined && (!Number.isSafeInteger(record.reservedPersonId) || record.reservedPersonId <= 0)) ||
       (record.photoUploaded !== undefined && typeof record.photoUploaded !== 'boolean') ||
+      (record.sync !== undefined && !validSync(record.sync, record)) ||
       (record.cardInfo !== undefined && !isCardInfo(record.cardInfo))) {
     throw new Error('記録の形式を読み取れません。');
   }
@@ -107,7 +139,8 @@ async function readRecord(directory: Directory, id = directory.name, latest = ed
     }
   }
   const changes = new Directory(directory, 'participants');
-  if (changes.exists) {
+  // 同期開始後は送信履歴と一緒に保存した参加者を使う。古い端末編集で上書きしない。
+  if (changes.exists && !record.sync) {
     const versions = changes.list().filter(item => item instanceof File && /^\d+\.json$/.test(item.name))
       .sort((a, b) => Number(b.name.slice(0, -5)) - Number(a.name.slice(0, -5)));
     if (versions.length) {
@@ -136,7 +169,7 @@ async function removeDirectory(accountKey: string, directory: Directory) {
 
 export function detachedRecord(record: SavedRecord): SavedRecord {
   return { ...record, serverCardId: undefined, reservedPersonId: undefined, photoUploaded: undefined,
-    cardInfo: undefined, photo: null, cardDeleted: true };
+    cardInfo: undefined, photo: null, cardDeleted: true, sync: undefined };
 }
 
 // サーバーで削除が確定した後だけ、端末にあるOCR名刺から登録時の記録を分離する。
@@ -216,6 +249,7 @@ export async function updateParticipants(accountKey: string, id: string, partici
   if (!/^[a-zA-Z0-9-]+$/.test(id) || id === 'drafts' || !validParticipants(participantIds)) throw new Error('参加者IDが不正です。');
   const directory = new Directory(root(accountKey), id);
   const record = await readRecord(directory);
+  if (record.sync) throw new Error('同期を開始した会話の参加者はサーバーで変更してください。');
   const links = await loadPersonLinks(accountKey);
   const owner = links.get(id)?.personId ?? record.personId ?? id;
   const ids = participantIds.filter(value => value !== owner);
@@ -263,6 +297,7 @@ export async function updateLocalRecord(
   const directory = new Directory(root(accountKey), id);
   const previous = edits(directory);
   const record = await readRecord(directory, id, previous[0]);
+  if (record.sync) throw new Error('同期を開始した記録は送信を完了してからサーバーで編集してください。');
   if (record.status || record.cardDeleted || record.conversationOnly || (record.serverCardId && edit.kind !== 'note') ||
       (edit.kind === 'note' && edit.id !== undefined)) throw new Error('端末内の編集対象ではありません。');
   if (edit.kind === 'conversation') {
@@ -285,6 +320,19 @@ export async function updateLocalRecord(
   if (!hasContent(record)) throw new Error('記録の内容をすべて消すことはできません。');
   await saveRevision(directory, previous, record);
   return record;
+}
+
+export async function syncSource(accountKey: string, id: string) {
+  if (!/^[a-zA-Z0-9-]+$/.test(id) || id.toLowerCase() === 'drafts') throw new Error('記録IDが不正です。');
+  const record = await readRecord(new Directory(root(accountKey), id));
+  if (record.status || record.cardDeleted) throw new Error('この記録は送信できません。');
+  return record;
+}
+
+export async function saveSyncProgress(accountKey: string, record: SavedRecord) {
+  const directory = new Directory(root(accountKey), record.id);
+  if (!directory.exists || new File(directory, 'conversation.json').exists) throw new Error('記録が見つかりません。');
+  await saveRevision(directory, edits(directory), record);
 }
 
 async function saveRevision(directory: Directory, previous: File[], data: unknown) {
@@ -504,9 +552,11 @@ export async function loadRecords(accountKey: string) {
 export async function saveRecord(
   accountKey: string, id: string, capturedAt: Date, photoUri: string | null, audio: AudioClip[], note = '',
   cardInfo?: CardInfo, serverCardId?: number, personId?: string, participantIds: string[] = [],
+  photoUploaded?: boolean,
 ): Promise<SavedRecord> {
   const directory = root(accountKey);
-  const saved = await writeRecord(directory, id, id, capturedAt, photoUri, audio, note, cardInfo, { serverCardId, personId, participantIds });
+  const saved = await writeRecord(directory, id, id, capturedAt, photoUri, audio, note, cardInfo,
+    { serverCardId, personId, participantIds, photoUploaded });
   // 完成版の公開後だけ、この登録の一時コピーを解放する。
   const drafts = new Directory(directory, 'drafts', id);
   try {

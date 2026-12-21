@@ -33,7 +33,9 @@ export function pendingActions(items: NextAction[], people: ContactCard[]) {
     const { person, card } = source;
     if (item.meetingId && !card.serverCardId && !card.conversations?.some(c => c.id === item.meetingId)) return [];
     const label = [card.name || '氏名未登録', card.company].filter(Boolean).join('　');
-    const target: ActionTarget = { id: person.id, cardId: card.id, meetingId: item.meetingId };
+    const mapped = item.cardKey.startsWith('local-') && card.record?.sync?.complete
+      ? card.record.sync.meetings.find(row => row.localId === item.meetingId)?.serverId : undefined;
+    const target: ActionTarget = { id: person.id, cardId: card.id, meetingId: mapped ?? item.meetingId };
     return [{ item, label, target }];
   });
 }
@@ -95,7 +97,10 @@ export function ConversationActions({ manager, card, meetingId, saving, setSavin
   const [error, setError] = useState('');
   const lock = useRef(false);
   const key = actionCardKey(card, meetingId);
-  const items = manager.items.filter(item => item.cardKey === key && item.meetingId === meetingId)
+  const localId = card.record?.sync?.complete
+    ? card.record.sync.meetings.find(row => row.serverId === meetingId)?.localId : undefined;
+  const items = manager.items.filter(item => (item.cardKey === key && item.meetingId === meetingId) ||
+    (localId !== undefined && item.cardKey === 'local-' + card.id && item.meetingId === localId))
     .sort((a, b) => Number(a.done) - Number(b.done) || byDeadline(a, b));
   function reset() {
     setCreating(false); setText(''); setDate(''); setError('');
@@ -145,7 +150,7 @@ export function ConversationActions({ manager, card, meetingId, saving, setSavin
         </Pressable>
       </View>
     </View>}
-    {items.map(item => <ActionRow key={item.id} item={item} manager={manager} busy={saving} setBusy={setSaving} />)}
+    {items.map(item => <ActionRow key={item.cardKey + ':' + item.id} item={item} manager={manager} busy={saving} setBusy={setSaving} />)}
   </View>;
 }
 

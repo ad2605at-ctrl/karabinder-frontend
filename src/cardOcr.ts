@@ -12,7 +12,7 @@ export async function reserveCard(session: Session, id: string, capturedAt: Date
   const existing = matches.find((card: { name: string }) => card.name === name);
   const card = existing ?? await request('/cards', {
     method: 'POST',
-    headers: { ...headers, 'Content-Type': 'application/json' },
+    headers: { ...headers, 'Content-Type': 'application/json', 'Idempotency-Key': id },
     body: JSON.stringify({ name, captured_at: capturedAt.toISOString() }),
   });
   if (!Number.isSafeInteger(card.id) || card.id < 1) throw new Error('名刺IDを取得できませんでした。');
@@ -59,13 +59,17 @@ export async function readOcr(session: Session, cardId: number, signal: AbortSig
   throw new Error('読み取りが時間内に完了しませんでした。');
 }
 
-export async function confirmCard(session: Session, cardId: number, info: CardInfo) {
-  const fields = {
+export function cardFields(info: CardInfo) {
+  return {
     name: info.name.trim(), company: info.company.trim() || null,
     department: info.department?.trim() || null, job_title: info.job_title.trim() || null,
     phone: info.phone.trim() || null, email: info.email.trim() || null,
     industry: info.industry === undefined ? undefined : normalizeIndustry(info.industry) || null,
   };
+}
+
+export async function confirmCard(session: Session, cardId: number, info: CardInfo) {
+  const fields = cardFields(info);
   const confirmed = await request(`/cards/${cardId}`, {
     method: 'PATCH', headers: { ...bearer(session.token), 'Content-Type': 'application/json' },
     body: JSON.stringify(fields),

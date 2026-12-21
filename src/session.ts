@@ -80,7 +80,8 @@ export async function request(path: string, options: RequestInit,
     if (response.status === 401) throw new Unauthorized();
     if (!response.ok) {
       let data: unknown;
-      if (response.status === 409 && options.method === 'DELETE') {
+      if ((response.status === 409 && options.method === 'DELETE') ||
+          (response.status === 404 && path === '/conversations' && options.method === 'POST')) {
         try { data = await response.json(); } catch { /* 不明な競合では再送しない */ }
       }
       throw new ApiError(response.status, data);
@@ -401,19 +402,20 @@ export async function saveServerEdit(session: Session, cardId: number, before: C
   }
   const { id, text } = edit;
   if (!id) throw new Error('対象のIDがありません。');
-  if (edit.kind === 'summary') {
+  if (edit.kind === 'summary' || edit.conversation) {
     const old = before.conversations.find(item => item.id === id);
     const target = current.conversations.find(item => item.id === id);
     if (!old || !target) throw new EditConflict();
-    const summary = text.trim() || null;
-    if (target.summary === summary) return current;
-    if (target.summary !== old.summary) throw new EditConflict();
+    const field = edit.kind;
+    const value = text.trim() || null;
+    if (target[field] === value) return current;
+    if (target[field] !== old[field]) throw new EditConflict();
     // 原文・録音・日時には触れない。
-    const saved = await patch('/conversations/' + id, { summary });
-    if (saved.id !== id || !includesCard(saved, cardId) || saved.summary !== summary) {
-      throw new Error('要約の保存を確認できませんでした。');
+    const saved = await patch('/conversations/' + id, { [field]: value });
+    if (saved.id !== id || !includesCard(saved, cardId) || saved[field] !== value) {
+      throw new Error(field === 'summary' ? '要約の保存を確認できませんでした。' : '会話メモの保存を確認できませんでした。');
     }
-    target.summary = summary;
+    target[field] = value;
   } else {
     const old = before.notes.find(item => item.id === id);
     const target = current.notes.find(item => item.id === id);

@@ -1,4 +1,5 @@
 export type ConversationTag = { id: number; name: string };
+export type Recording = { id: number; position: number; audio_url: string };
 
 export type Conversation = {
   id: number;
@@ -7,6 +8,8 @@ export type Conversation = {
   note?: string | null;
   tags?: ConversationTag[];
   audio_url?: string | null;
+  recording_count?: number;
+  recordings?: Recording[];
   pain_points?: string[];
   met_at: string;
   event_name?: string | null;
@@ -90,6 +93,10 @@ export function isConversation(value: unknown): value is Conversation {
   if (!value || typeof value !== 'object') return false;
   const item = value as Conversation;
   return Number.isSafeInteger(item.id) && item.id > 0 &&
+    (item.recording_count === undefined || (Number.isSafeInteger(item.recording_count) && item.recording_count >= 0)) &&
+    (item.recordings === undefined || (Array.isArray(item.recordings) && item.recordings.every(clip =>
+      Number.isSafeInteger(clip?.id) && clip.id > 0 && Number.isSafeInteger(clip.position) && clip.position > 0 &&
+      clip.audio_url === '/conversations/' + item.id + '/recordings/' + clip.id))) &&
     (item.participant_card_ids === undefined || isCardIdList(item.participant_card_ids)) &&
     (item.note == null || typeof item.note === 'string') &&
     (item.tags === undefined || isTagList(item.tags)) &&

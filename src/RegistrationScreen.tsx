@@ -108,7 +108,8 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
       }
     }
     const record = action === 'draft' ? await snapshot(clips)
-      : await saveRecord(accountKey, id, date, camera.photoUri, clips, note, cardInfo, cardId, localPersonId, participantIds);
+      : await saveRecord(accountKey, id, date, camera.photoUri, clips, note, cardInfo, cardId, localPersonId, participantIds,
+        !!camera.photoUri && uploaded.current === camera.photoUri);
     onDone(record, confirmedPersonId);
   }
   function snapshot(clips: AudioClip[]) {
