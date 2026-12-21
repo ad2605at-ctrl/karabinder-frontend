@@ -2,7 +2,9 @@ export type ConversationTag = { id: number; name: string };
 
 export type Conversation = {
   id: number;
-  card_id?: number;
+  card_id?: number | null;
+  participant_card_ids?: number[];
+  note?: string | null;
   tags?: ConversationTag[];
   audio_url?: string | null;
   pain_points?: string[];
@@ -73,10 +75,23 @@ export function parseMeeting(day: string, time: string) {
   return meeting.toISOString();
 }
 
+export function isCardIdList(ids: unknown): ids is number[] {
+  return Array.isArray(ids) && ids.every(id => Number.isSafeInteger(id) && id > 0) &&
+    new Set(ids).size === ids.length;
+}
+
+// 会話単体の応答では card_id は最小の名刺ID。旧APIだけは単一の card_id で照合する。
+export function includesCard(item: Pick<Conversation, 'card_id' | 'participant_card_ids'>, cardId: number) {
+  const ids = item.participant_card_ids;
+  return ids === undefined ? item.card_id === cardId : isCardIdList(ids) && ids.includes(cardId);
+}
+
 export function isConversation(value: unknown): value is Conversation {
   if (!value || typeof value !== 'object') return false;
   const item = value as Conversation;
   return Number.isSafeInteger(item.id) && item.id > 0 &&
+    (item.participant_card_ids === undefined || isCardIdList(item.participant_card_ids)) &&
+    (item.note == null || typeof item.note === 'string') &&
     (item.tags === undefined || isTagList(item.tags)) &&
     (item.pain_points === undefined || (Array.isArray(item.pain_points) &&
       item.pain_points.every(point => typeof point === 'string'))) &&

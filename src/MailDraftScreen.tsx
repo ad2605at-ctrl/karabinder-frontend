@@ -27,7 +27,8 @@ export function MailDraftScreen({ session, expired, card, meeting, close }: {
     setBusy(true);
     setError('');
     try {
-      const mail = await generateMail(session, meeting.id, purpose, controller.signal);
+      const mail = await generateMail(session, meeting.id, purpose, controller.signal,
+        meeting.participant_card_ids ? card.serverCardId : undefined);
       if (!controller.signal.aborted) setDraft(mail);
     } catch (reason) {
       if (controller.signal.aborted) return;
@@ -88,6 +89,8 @@ export function MailDraftScreen({ session, expired, card, meeting, close }: {
     <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled"
       contentContainerStyle={styles.content}>
       <View style={styles.target}>
+        {!!meeting.participant_card_ids && meeting.participant_card_ids.length > 1 &&
+          <Text style={styles.hint}>この名刺の方を宛先にします。</Text>}
         <Text style={styles.label}>{card.name}　{card.company}</Text>
         <Text style={styles.hint}>{conversationDate(meeting.met_at)}　{meeting.event_name}</Text>
         <Text style={styles.text} numberOfLines={4}>{meeting.summary}</Text>

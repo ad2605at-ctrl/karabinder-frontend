@@ -52,7 +52,7 @@ export function ConversationDetails({ card, meeting, notes, session, expired, sa
 }) {
   // 端末の録音と手入力メモは登録時の記録だけに属し、サーバーのメモは名刺全体で共有する。
   const original = meeting?.id === 0;
-  const note = original ? card.note?.trim() : '';
+  const note = original ? card.note?.trim() : meeting?.note?.trim();
   const serverId = card.serverCardId && meeting?.id ? meeting.id : undefined;
   const audioId = serverId && meeting?.audio_url === '/conversations/' + serverId + '/audio'
     ? serverId : undefined;
@@ -64,7 +64,7 @@ export function ConversationDetails({ card, meeting, notes, session, expired, sa
     </Section>
     <Section title="メモ" initial={!!note || !!notes?.length}>
       {!!note && <>
-        <Text style={styles.label}>自分のメモ</Text>
+        <Text style={styles.label}>{original ? '自分のメモ' : '会話のメモ'}</Text>
         <Text selectable style={styles.body}>{note}</Text>
       </>}
       {!!notes?.length && <>

@@ -14,7 +14,7 @@ import { deleteCard, loadNextActions, loadPersonLinks, loadRecords, PersonLinksC
 import { normalizeIndustry, type CardInfo, type Edit } from './src/cardInfo';
 import { useConversationSearch } from './src/useConversationSearch';
 import { buildPersonCards, collectPeople, participantIndex, serverMove, type PersonLink } from './src/people';
-import { localDay, type NewConversation } from './src/conversations';
+import { localDay, type Conversation, type NewConversation } from './src/conversations';
 import { AccountGate } from './src/AccountGate';
 import { loadAccountCards, moveServerCard, Unauthorized, type CardHistory, type Session } from './src/session';
 
@@ -115,6 +115,7 @@ function AccountList({ session, signOut, expired }: {
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const generation = useRef(0);
+  const refreshParticipants = useRef(false);
   const reloadRecords = useCallback(async () => {
     const current = ++generation.current;
     setLoading(true);
@@ -249,6 +250,24 @@ function AccountList({ session, signOut, expired }: {
         jobTitle: job_title, email, phone, lastMetOn: '', ...fields }];
     });
   }, []);
+  function reflectParticipants(before: number[], updated: Conversation) {
+    // 参加者を外すと最終面談日も変わるため、一覧へ戻る際に最新の名刺を読み直す。
+    refreshParticipants.current = true;
+    if (search.hits || search.busy) search.change(search.query);
+    setApplied(previous => {
+      if (!previous) return previous;
+      const history = new Map(previous.history);
+      const ids = updated.participant_card_ids ?? [];
+      for (const id of new Set([...before, ...ids])) {
+        const rows = history.get(id);
+        if (!rows) continue;
+        const next = rows.filter(row => row.id !== updated.id);
+        if (ids.includes(id)) next.push({ id: updated.id, met_at: updated.met_at, tags: updated.tags });
+        history.set(id, next);
+      }
+      return { ...previous, history };
+    });
+  }
   async function saveLocalIndustry(id: string, industry: string) {
     const updated = await updateLocalIndustry(session.accountKey, id, industry);
     setRecords(current => current.map(record => record.id === id ? updated : record));
@@ -442,7 +461,14 @@ function AccountList({ session, signOut, expired }: {
             initialCardId={selected?.cardId} initialMeetingId={selected?.meetingId}
             addLocalConversation={addLocalConversation} reflectHistory={reflectHistory} reflectTags={reflectTags}
             saveLocalEdit={saveLocalEdit} reflectServerInfo={reflectServerInfo}
-            expired={expired} saveLocalIndustry={saveLocalIndustry} onBack={() => setSelected(undefined)} />
+            reflectParticipants={reflectParticipants}
+            expired={expired} saveLocalIndustry={saveLocalIndustry} onBack={() => {
+              setSelected(undefined);
+              if (refreshParticipants.current) {
+                refreshParticipants.current = false;
+                void reloadRecords();
+              }
+            }} />
       )}
     </>
   );
