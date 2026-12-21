@@ -81,7 +81,7 @@ export async function request(path: string, options: RequestInit,
     if (!response.ok) {
       let data: unknown;
       if ((response.status === 409 && options.method === 'DELETE') ||
-          (response.status === 404 && path === '/conversations' && options.method === 'POST')) {
+          (response.status === 404 && (path === '/teams/me' || (path === '/conversations' && options.method === 'POST')))) {
         try { data = await response.json(); } catch { /* 不明な競合では再送しない */ }
       }
       throw new ApiError(response.status, data);

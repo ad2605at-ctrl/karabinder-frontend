@@ -5,6 +5,7 @@ import { ParticipantPicker, serverOptions } from './ParticipantPicker';
 import type { Person } from './people';
 import { Recordings } from './Recordings';
 import { AiProgress } from './AiProgress';
+import { SharingEditor } from './SharingEditor';
 import type { ContactCard } from './sampleCards';
 import { ApiError, deleteServerCard, loadUnassigned, Unauthorized, updateServerParticipants, type Session } from './session';
 
@@ -75,6 +76,7 @@ export function UnassignedConversations({ session, expired, close, people, local
 }) {
   const [items, setItems] = useState<Conversation[]>();
   const [checking, setChecking] = useState<number>();
+  const [sharing, setSharing] = useState<number>();
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -143,6 +145,13 @@ export function UnassignedConversations({ session, expired, close, people, local
             target={{ kind: 'conversation', id: item.id, cardId: null }} />}
         </>}
         {!!item.note && <Text style={styles.body}>{item.note}</Text>}
+        <Pressable accessibilityRole="button" disabled={saving} style={styles.link}
+          accessibilityState={{ expanded: sharing === item.id }}
+          onPress={() => setSharing(sharing === item.id ? undefined : item.id)}>
+          <Text style={styles.linkText}>{sharing === item.id ? '共有範囲を閉じる' : '共有範囲を確認'}</Text>
+        </Pressable>
+        {sharing === item.id && <SharingEditor session={session} expired={expired} conversation={item.id}
+          saving={saving} setSaving={setSaving} />}
         {!!item.recordings?.length ? <Recordings session={session} expired={expired} recordings={item.recordings} />
           : item.audio_url === '/conversations/' + item.id + '/audio' &&
             <Recordings session={session} expired={expired} audioId={item.id} />}
