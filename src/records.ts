@@ -12,6 +12,7 @@ export type SyncPlan = {
   target?: { cardId: number; personId: number };
   createdPersonId?: number;
   guestIds: number[];
+  missingGuestId?: number;
   meetings: { localId: number; key: string; serverId?: number }[];
   audioKeys: string[];
   uploaded: number;
@@ -48,6 +49,7 @@ function validSync(plan: SyncPlan, record: SavedRecord) {
   const id = (value: number) => Number.isSafeInteger(value) && value > 0;
   if (!plan || !Number.isFinite(plan.startedAt) || typeof plan.complete !== 'boolean' ||
       !Array.isArray(plan.guestIds) || !plan.guestIds.every(id) || new Set(plan.guestIds).size !== plan.guestIds.length ||
+      (plan.missingGuestId !== undefined && !plan.guestIds.includes(plan.missingGuestId)) ||
       !Array.isArray(plan.meetings) || !plan.meetings.every(task => task && (task.localId === 0 || id(task.localId)) &&
         ((!plan.complete && task.serverId === undefined) || (task.serverId !== undefined && id(task.serverId)))) ||
       !Number.isInteger(plan.uploaded) || plan.uploaded < 0 || plan.uploaded > record.audio.length ||
@@ -137,7 +139,8 @@ async function readRecord(directory: Directory, id = directory.name, latest = ed
     }
   }
   const changes = new Directory(directory, 'participants');
-  if (changes.exists) {
+  // 同期開始後は送信履歴と一緒に保存した参加者を使う。古い端末編集で上書きしない。
+  if (changes.exists && !record.sync) {
     const versions = changes.list().filter(item => item instanceof File && /^\d+\.json$/.test(item.name))
       .sort((a, b) => Number(b.name.slice(0, -5)) - Number(a.name.slice(0, -5)));
     if (versions.length) {

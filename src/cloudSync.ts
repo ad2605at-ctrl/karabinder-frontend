@@ -6,7 +6,7 @@ import { isCardIdList, isConversation } from './conversations';
 import { saveSyncProgress, savedMediaUri, syncSource, type SavedRecord, type SyncPlan } from './records';
 import { ApiError, bearer, moveServerCard, personIdOf, request, type PersonTarget, type Session } from './session';
 
-export type SyncSelection = { guestIds: number[]; target?: PersonTarget };
+export type SyncSelection = { guestIds: number[]; target?: PersonTarget; reselect?: boolean };
 const running = new Set<string>();
 const retention = 30 * 24 * 60 * 60 * 1000;
 
@@ -31,11 +31,19 @@ function hasCard(record: SavedRecord) {
   return !!(record.serverCardId || record.photo || record.cardInfo?.name.trim() || record.cardInfo?.email.trim());
 }
 
-function planFor(record: SavedRecord, selection: SyncSelection): SyncPlan {
-  if (!isCardIdList(selection.guestIds) || selection.guestIds.length !== (record.participantIds?.length ?? 0) ||
+function checkGuests(record: SavedRecord, selection: SyncSelection) {
+  if (!isCardIdList(selection.guestIds) ||
+    (!selection.reselect && selection.guestIds.length !== (record.participantIds?.length ?? 0)) ||
     (record.serverCardId && selection.guestIds.includes(record.serverCardId))) {
     throw new Error('参加者の名刺を確認してください。');
   }
+  if (!selection.guestIds.length && !hasCard(record) && !record.note?.trim() && !record.summary?.trim() && !record.audio.length) {
+    throw new Error('会話を保存するには参加者を選択してください。');
+  }
+}
+
+function planFor(record: SavedRecord, selection: SyncSelection): SyncPlan {
+  checkGuests(record, selection);
   if (isPendingName(record.cardInfo?.name.trim() ?? '')) throw new Error('名刺の氏名を変更してください。');
   if (record.audio.length > 20) throw new Error('1件の会話で同期できる録音は20本までです。');
   const original = record.note?.trim() || record.summary?.trim() || record.audio.length || selection.guestIds.length;
@@ -79,7 +87,22 @@ export async function syncRecord(session: Session, id: string, selection: SyncSe
       throw new Error('送信履歴を確認できません。');
     }
     const save = () => saveSyncProgress(session.accountKey, record);
-    if (!record.sync) {
+    if (record.sync && selection.reselect) {
+      const task = plan.meetings.find(item => item.localId === 0);
+      if (!plan.missingGuestId || !task || task.serverId || plan.uploaded ||
+          selection.guestIds.includes(plan.missingGuestId)) {
+        throw new Error('参加者の変更を確認できません。同期画面を開き直してください。');
+      }
+      checkGuests(record, selection);
+      // 名刺の404で会話未作成と確定した操作だけを差し替える。ほかの送信履歴は維持する。
+      plan.guestIds = selection.guestIds;
+      plan.missingGuestId = undefined;
+      task.key = randomUUID();
+    } else if (plan.missingGuestId) {
+      throw new Error('見つからない名刺があります。参加者を選び直してください。');
+    }
+    if (!record.sync || selection.reselect) {
+      if (selection.reselect) record.participantIds = plan.guestIds.map(value => 'server-' + value);
       record.sync = plan;
       await save();
     }
@@ -144,6 +167,17 @@ export async function syncRecord(session: Session, id: string, selection: SyncSe
         participant_card_ids: participants, met_at: extra?.met_at ?? record.capturedAt,
         event_name: extra?.event_name ?? null, note: original ? record.note?.trim() || null : null,
         summary: (original ? record.summary : extra?.summary)?.trim() || null, recording_count: count,
+      }).catch(async error => {
+        // 同じ404でも、削除済み会話の再送や本人の名刺の消失では新しい会話を作らない。
+        if (original && error instanceof ApiError && error.status === 404) {
+          const detail = (error.data as { detail?: unknown } | undefined)?.detail;
+          const missing = plan.guestIds.find(value => detail === '名刺が見つかりません (id=' + value + ')');
+          if (missing && missing !== cardId) {
+            plan.missingGuestId = missing;
+            await save();
+          }
+        }
+        throw error;
       });
       if (!isConversation(saved) || saved.recording_count !== count ||
           saved.participant_card_ids?.length !== participants.length ||

@@ -269,6 +269,42 @@ test('registration, drafts, candidates, participant changes and deletion', async
     assert(has('同期済み'));assert(!button('再送')&&!button('クラウドに保存'));
     await press('戻る');assert(has('名刺一覧'));
     await act(async()=>ui.unmount());
+    saved=[{version:1,id:'swap60',capturedAt:'2026-12-01T00:00:00Z',lastMetOn:'2026-12-01',
+      photo:null,audio:[],note:'再送60',conversationOnly:true,participantIds:['server-7']}];
+    let deleted=false;
+    const guests=[];
+    api.loadAccountCards=async()=>[7,8].filter(id=>id!==7||!deleted).map(id=>({
+      id:'server-'+id,serverCardId:id,...info(id===7?'旧参加者':'新参加者'),lastMetOn:'2026-12-01',
+    }));
+    api.request=async(path,{body})=>{
+      const data=JSON.parse(body);
+      guests.push(data.participant_card_ids);
+      if(!deleted){
+        deleted=true;
+        throw Object.assign(new api.ApiError(),{status:404,data:{detail:'名刺が見つかりません (id=7)'}});
+      }
+      return {...data,id:456};
+    };
+    await act(async()=>{ui=create(React.createElement(App));});
+    await press('同期');await press('クラウドに保存');
+    assert(button('参加者を選び直す')&&!button('再送'));
+    await press('参加者を選び直す');await participant('新参加者');await press('キャンセル');
+    assert.deepEqual(guests,[[7]]);
+    await act(async()=>ui.unmount());
+    await act(async()=>{ui=create(React.createElement(App));});
+    await press('同期');await press('参加者を選び直す');
+    assert(has('参加者なしで「未割当」に保存します。'));
+    await participant('新参加者');await press('変更して再送');
+    assert.deepEqual(guests,[[7],[8]]);
+    assert(has('同期済み')&&!button('参加者を選び直す'));
+    await act(async()=>ui.unmount());
+    saved=[{version:1,id:'already-gone',capturedAt:'2026-12-01T00:00:00Z',lastMetOn:'2026-12-01',
+      photo:null,audio:[],note:'送信前',conversationOnly:true,participantIds:['server-7']}];
+    await act(async()=>{ui=create(React.createElement(App));});
+    await press('同期');await press('参加者を選び直す');await participant('新参加者');await press('変更して送信');
+    assert.deepEqual(guests,[[7],[8],[8]]);
+    assert(has('同期済み'));
+    await act(async()=>ui.unmount());
     ui=null;
   } finally {if(ui)await act(async()=>ui.unmount());}
 });

@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { FlatList, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { syncError, syncLabel, syncRecord } from './cloudSync';
 import { conversationDate } from './conversations';
+import { ParticipantPicker, serverOptions } from './ParticipantPicker';
 import { participantIndex, serverTarget, type Person, type PersonLink } from './people';
 import { Recordings } from './Recordings';
 import { savedMediaUri, syncSource, type SavedRecord } from './records';
-import { Unauthorized, type Session } from './session';
+import { ApiError, Unauthorized, type Session } from './session';
 
 type Props = {
   records: SavedRecord[]; people: Person[]; links: Map<string, PersonLink>; session: Session;
@@ -17,6 +18,7 @@ export function SyncScreen({ records, people, links, session, close, expired, up
   const [stage, setStage] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [choices, setChoices] = useState<Record<string, number>>({});
+  const [editing, setEditing] = useState<{ id: string; ids: string[] }>();
   const [preview, setPreview] = useState('');
   const lock = useRef<AbortController | null>(null);
   useEffect(() => () => lock.current?.abort(), []);
@@ -24,18 +26,19 @@ export function SyncScreen({ records, people, links, session, close, expired, up
   const rows = records.filter(record => !record.status && !record.cardDeleted)
     .sort((a, b) => b.capturedAt.localeCompare(a.capturedAt));
 
-  async function send(record: SavedRecord, guestIds: number[]) {
+  async function send(record: SavedRecord, guestIds: number[], reselect: boolean) {
     if (lock.current || record.sync?.complete) return;
     const controller = new AbortController();
     lock.current = controller;
     setBusy(record.id);
+    setEditing(undefined);
     setPreview('');
     setStage('送信中');
     setErrors(current => ({ ...current, [record.id]: '' }));
     const owner = people.find(person => person.cards.some(card => card.id === record.id));
     try {
       const saved = await syncRecord(session, record.id, {
-        guestIds, target: serverTarget(owner),
+        guestIds, reselect, target: serverTarget(owner),
       }, setStage, controller.signal);
       if (controller.signal.aborted) return;
       update(saved);
@@ -44,7 +47,15 @@ export function SyncScreen({ records, people, links, session, close, expired, up
     } catch (error) {
       if (controller.signal.aborted) return;
       if (error instanceof Unauthorized) return expired();
-      try { update(await syncSource(session.accountKey, record.id)); } catch { /* 端末の表示を維持 */ }
+      try {
+        const current = await syncSource(session.accountKey, record.id);
+        update(current);
+        if (current.sync?.missingGuestId && error instanceof ApiError && error.status === 404) {
+          setStage('参加者を確認中');
+          await reload();
+          return;
+        }
+      } catch { /* 端末の表示を維持 */ }
       setErrors(current => ({ ...current, [record.id]: syncError(error) }));
     } finally {
       lock.current = null;
@@ -71,18 +82,23 @@ export function SyncScreen({ records, people, links, session, close, expired, up
           const person = people.find(row => row.id === index.get(personId));
           const cards = person?.cards.filter(card => card.serverCardId) ?? [];
           const key = id + '/' + personId;
-          const checked = cards.length === 1 ? cards[0].serverCardId : choices[key];
-          return { key, cards, name: person?.cards[0]?.name || '参加者', checked };
+          const checked = cards.length === 1 ? cards[0].serverCardId :
+            cards.find(card => card.serverCardId === choices[key])?.serverCardId;
+          return { key, cards, name: person?.cards[0]?.name || '参加者', checked, unavailable: !person };
         });
-        const guestIds = guests.flatMap(guest => guest.checked ? [guest.checked] : []);
-        const ready = !!sync || guestIds.length === guests.length;
+        const missing = sync?.missingGuestId;
+        const canReselect = !!missing || (!sync && guests.some(guest => guest.unavailable));
+        const picking = canReselect && editing?.id === id;
+        const previous = sync?.guestIds ?? guests.flatMap(guest => guest.checked ? [guest.checked] : []);
+        const guestIds = picking ? editing.ids.map(Number) : previous;
+        const ready = picking || (!canReselect && (!!sync || guestIds.length === guests.length));
         const original = sync?.meetings.find(row => row.localId === 0);
         return <View style={styles.panel}>
           <Text style={styles.body}>{conversationDate(item.capturedAt)}</Text>
           <Text style={styles.name}>{item.cardInfo?.name || item.cardInfo?.email || (item.photo ? '氏名未登録' : '名刺なしの会話')}</Text>
           {!!item.cardInfo?.company && <Text style={styles.body}>{item.cardInfo.company}</Text>}
           {!!item.note && <Text style={styles.body} numberOfLines={preview === id ? undefined : 2}>{item.note}</Text>}
-          <Text style={styles.body}>写真 {item.photo ? 1 : 0}枚　録音 {item.audio.length}本　追加参加者 {guests.length}人</Text>
+          <Text style={styles.body}>写真 {item.photo ? 1 : 0}枚　録音 {item.audio.length}本　追加参加者 {picking ? guestIds.length : guests.length}人</Text>
           {!!item.serverCardId && <Text style={styles.body}>サーバー名刺 #{item.serverCardId}</Text>}
           {!!original?.serverId && <Text style={styles.body}>会話 #{original.serverId}　録音 {sync?.uploaded} / {item.audio.length}本送信済み</Text>}
           {!!(item.audio.length || item.note || item.photo) && <Pressable accessibilityRole="button" disabled={!!busy}
@@ -95,9 +111,10 @@ export function SyncScreen({ records, people, links, session, close, expired, up
             clips={item.audio.map(clip => ({ uri: savedMediaUri(session.accountKey, item, clip.file), durationMillis: clip.durationMillis }))} />}
           <Text accessibilityLiveRegion="polite" style={[styles.link, status === '送信失敗' && styles.error]}>{status}</Text>
           {done && !item.serverCardId && !sync.guestIds.length && <Text style={styles.body}>「未割当」から確認できます。割当後は参加者の名刺を開いてください。</Text>}
-          {!sync && guests.map(({ key, name, cards, checked }) =>
+          {!sync && !picking && guests.map(({ key, name, cards, checked, unavailable }) =>
             <View key={key}>
-              {!cards.length ? <Text style={styles.error}>{name}の名刺を先に同期してください。名刺がない場合は参加者を確認してください。</Text>
+              {unavailable ? <Text style={styles.error}>登録時の参加者が見つかりません。送信先を確認してください。</Text>
+                : !cards.length ? <Text style={styles.error}>{name}の名刺を先に同期してください。</Text>
                 : cards.length === 1 ? <Text style={styles.body}>参加者　{name}（名刺 #{checked}）</Text>
                 : <>
                   <Text style={styles.body}>{name}の参加名刺を選択してください。</Text>
@@ -109,10 +126,26 @@ export function SyncScreen({ records, people, links, session, close, expired, up
                 </>}
             </View>)}
           {!!errors[id] && <Text accessibilityRole="alert" style={styles.error}>{errors[id]}</Text>}
-          {sync && !done && !sending && <Text style={styles.body}>端末の記録は残っています。確認できなかった処理から再送します。送信開始から30日以内に再送してください。</Text>}
-          {!done && <Pressable accessibilityRole="button" disabled={!!busy || !ready}
-            style={[styles.button, (!!busy || !ready) && styles.disabled]} onPress={() => send(item, guestIds)}>
-            <Text style={styles.label}>{sending ? '送信中…' : sync ? '再送' : 'クラウドに保存'}</Text>
+          {canReselect && !sending && <>
+            {!!missing && <Text accessibilityRole="alert" style={styles.error}>参加者の名刺 #{missing} が見つかりません。会話はまだ送信されていません。</Text>}
+            {picking ? <>
+              <ParticipantPicker server people={serverOptions(people).filter(option => option.id !== String(missing))}
+                primaryId={item.serverCardId?.toString()} primaryName={item.serverCardId ? item.cardInfo?.name || '本人' : undefined}
+                selected={editing.ids} onChange={ids => setEditing({ id, ids })} disabled={!!busy} />
+              {!guestIds.length && <Text style={styles.body}>{item.serverCardId || item.photo || item.cardInfo?.name || item.cardInfo?.email
+                ? '追加参加者なしで本人の名刺だけに保存します。' : '参加者なしで「未割当」に保存します。'}</Text>}
+              <Pressable accessibilityRole="button" style={styles.back} onPress={() => setEditing(undefined)}>
+                <Text style={styles.link}>キャンセル</Text>
+              </Pressable>
+            </> : <Pressable accessibilityRole="button" style={styles.back} disabled={!!busy}
+              onPress={() => setEditing({ id, ids: previous.filter(value => value !== missing).map(String) })}>
+              <Text style={styles.link}>参加者を選び直す</Text>
+            </Pressable>}
+          </>}
+          {sync && !done && !sending && !missing && <Text style={styles.body}>端末の記録は残っています。確認できなかった処理から再送します。送信開始から30日以内に再送してください。</Text>}
+          {!done && (!canReselect || picking || sending) && <Pressable accessibilityRole="button" disabled={!!busy || !ready}
+            style={[styles.button, (!!busy || !ready) && styles.disabled]} onPress={() => send(item, guestIds, picking)}>
+            <Text style={styles.label}>{sending ? '送信中…' : picking ? (sync ? '変更して再送' : '変更して送信') : sync ? '再送' : 'クラウドに保存'}</Text>
           </Pressable>}
         </View>;
       }} />

@@ -6,6 +6,10 @@ const vm = require('node:vm');
 const { test } = require('node:test');
 const ts = require('typescript');
 
+class ApiError extends Error {
+  constructor(status,detail) { super('HTTP '+status); this.status=status; this.data={detail}; }
+}
+
 // Run the production store against real temporary files, replacing only the
 // Expo native bridge. Device integration is covered by the README checklist.
 function setup(t) {
@@ -61,7 +65,7 @@ function setup(t) {
         const modules = new Map([
           ['./records', output], ['./cardInfo',info], ['./conversations',conversations],
           ['expo-file-system',{File}], ['expo-crypto',require('node:crypto')],
-          ['./session',{ request, bearer: token => ({Authorization:'Bearer '+token}), personIdOf: card=>card.person_id }],
+          ['./session',{ ApiError, request, bearer: token => ({Authorization:'Bearer '+token}), personIdOf: card=>card.person_id }],
         ]);
         function resolve(name) {
           if (modules.has(name)) return modules.get(name);
@@ -73,7 +77,7 @@ function setup(t) {
           modules.set(name,exports);
           return exports;
         }
-        return (id,guests=[])=>resolve('./cloudSync').syncRecord({accountKey,token:'test'},id,{guestIds:guests},()=>{});
+        return (id,guests=[],reselect=false)=>resolve('./cloudSync').syncRecord({accountKey,token:'test'},id,{guestIds:guests,reselect},()=>{});
       },
       saveProgress: record => output.saveSyncProgress(accountKey,record),
       updateParticipants: (...args) => output.updateParticipants(accountKey, ...args),
@@ -156,6 +160,87 @@ test('sync survives restart after lost replies to every POST and reuses only tha
   assert.equal(saved.sync.meetings[0].serverId,22);
   assert.equal(saved.sync.meetings[1].serverId,23);
   assert.equal((await load('test-2').loadRecords()).records.length,0);
+});
+
+test('missing guest can be replaced after restart without repeating a card, photo or confirmed operation', async t=>{
+  const {store,load,photo,clips}=setup(t);
+  await store.saveRecord('swap',date,photo,clips,'会話',undefined,undefined,undefined,['old']);
+  await store.updateParticipants('swap',['old','stay']);
+  const calls=[],keys=[];
+  const request=async(url,{headers,body})=>{
+    calls.push(url);
+    if(url==='/cards')return {id:3,person_id:13};
+    if(url==='/cards/3/image')return {id:3,image_url:'/cards/3/image'};
+    if(url==='/conversations/41/recordings')return {id:51,position:1,audio_url:url+'/51'};
+    assert.equal(url,'/conversations');
+    const data=JSON.parse(body);
+    keys.push(headers['Idempotency-Key']);
+    if(keys.length===1){
+      assert.deepEqual(data.participant_card_ids,[3,7,9]);
+      throw new ApiError(404,'名刺が見つかりません (id=7)');
+    }
+    assert.deepEqual(data.participant_card_ids,[3,9,8]);
+    if(keys.length===2) throw Error('lost reply');
+    return {...data,id:41};
+  };
+  const retry=(ids,change=true)=>load().syncClient(request)('swap',ids,change);
+  await assert.rejects(retry([7,9],false),/404/);
+  const read=async()=>(await load().loadRecords()).records[0];
+  const plan=(await read()).sync;
+  assert.equal(plan.missingGuestId,7);
+  await assert.rejects(retry([9,8],false),/選び直し/);
+  await assert.rejects(retry([7]),/変更/);
+  await assert.rejects(retry([3]),/名刺/);
+  await assert.rejects(retry([8,8]),/名刺/);
+  await assert.rejects(retry([9,8]),/lost reply/);
+  await assert.rejects(retry([8]),/変更/);
+  await retry([7],false);
+  const saved=await read();
+  assert.equal(saved.sync.complete,true);
+  assert.equal(saved.sync.startedAt,plan.startedAt);
+  assert.equal(saved.sync.audioKeys[0],plan.audioKeys[0]);
+  assert.equal(saved.participantIds.join(','),'server-9,server-8');
+  assert.notEqual(keys[0],keys[1]);
+  assert.equal(keys[1],keys[2]);
+  assert.deepEqual(calls,['/cards','/cards/3/image','/conversations','/conversations','/conversations','/conversations/41/recordings']);
+});
+
+test('ambiguous failures and missing owner cannot authorize a new create request',async t=>{
+  const {store,load}=setup(t);
+  for(const [index,error] of [
+    new ApiError(404,'この Idempotency-Key で作られたものは削除されています'),
+    new ApiError(404,'名刺が見つかりません (id=3)'),new ApiError(404,'other'),
+    new ApiError(409,'名刺が見つかりません (id=7)'),Error('offline'),
+  ].entries()){
+    const id='failure-'+index;
+    await store.saveRecord(id,date,null,[],'メモ',undefined,3,undefined,['guest']);
+    const keys=[];
+    const request=async(url,{body,headers})=>{
+      keys.push(headers['Idempotency-Key']);
+      const data=JSON.parse(body);
+      assert.deepEqual(data.participant_card_ids,[3,7]);
+      if(keys.length===1)throw error;
+      return {...data,id:41};
+    };
+    await assert.rejects(store.syncClient(request)(id,[7]),e=>e===error);
+    await assert.rejects(load().syncClient(request)(id,[8],true),/変更/);
+    await load().syncClient(request)(id,[8]);
+    assert.equal(keys.length,2);
+    assert.equal(keys[0],keys[1]);
+  }
+});
+
+test('explicit removal of the only missing guest leaves a note unassigned',async t=>{
+  const {store,load}=setup(t);
+  await store.saveRecord('standalone',date,null,[],'名刺なし',undefined,undefined,undefined,['old']);
+  await assert.rejects(store.syncClient(async()=>{throw new ApiError(404,'名刺が見つかりません (id=7)');})('standalone',[7]),/404/);
+  const saved=await load().syncClient(async(url,{body})=>{
+    const data=JSON.parse(body);
+    assert.deepEqual(data.participant_card_ids,[]);
+    return {...data,id:81};
+  })('standalone',[],true);
+  assert(saved.conversationOnly && saved.sync.complete);
+  assert.equal(saved.participantIds.length,0);
 });
 
 test('sync never posts before durable checkpoint, blocks concurrent and expired retries',async t=>{
