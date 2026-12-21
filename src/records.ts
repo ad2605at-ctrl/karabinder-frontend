@@ -134,6 +134,26 @@ async function removeDirectory(accountKey: string, directory: Directory) {
   removed.delete();
 }
 
+export function detachedRecord(record: SavedRecord): SavedRecord {
+  return { ...record, serverCardId: undefined, reservedPersonId: undefined, photoUploaded: undefined,
+    cardInfo: undefined, photo: null, cardDeleted: true };
+}
+
+// サーバーで削除が確定した後だけ、端末にあるOCR名刺から登録時の記録を分離する。
+export async function detachServerCard(accountKey: string, id: string, serverId: number) {
+  if (!/^[a-zA-Z0-9-]+$/.test(id) || id.toLowerCase() === 'drafts' ||
+      !Number.isSafeInteger(serverId) || serverId <= 0) throw new Error('記録IDが不正です。');
+  const directory = new Directory(root(accountKey), id);
+  const record = await readRecord(directory);
+  if (record.serverCardId !== serverId || record.status) throw new Error('削除した名刺と記録が一致しません。');
+  const drafts = new Directory(root(accountKey), 'drafts', id);
+  if (drafts.exists) drafts.delete();
+  const pending = new File(directory, '.pending-conversation');
+  await pending.write(JSON.stringify(detachedRecord(record)));
+  await pending.move(new File(directory, 'conversation.json'));
+  removeCardFiles(directory);
+}
+
 export async function deleteCard(accountKey: string, id: string) {
   if (!/^[a-zA-Z0-9-]+$/.test(id) || id.toLowerCase() === 'drafts') throw new Error('記録IDが不正です。');
   const directory = new Directory(root(accountKey), id);

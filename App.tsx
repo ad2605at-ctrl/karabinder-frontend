@@ -4,12 +4,13 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { randomUUID } from 'expo-crypto';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
+import { UnassignedConversations } from './src/ServerCardDeletion';
 import { PendingActions, pendingActions, type ActionManager } from './src/NextActions';
 import { ExportScreen } from './src/ExportScreen';
 import { CardFilterScreen } from './src/CardFilterScreen';
 import { emptyFilter, filterLabel, filterPeople, type AppliedFilter } from './src/cardFilters';
 import { sampleCards, type ContactCard } from './src/sampleCards';
-import { deleteCard, loadNextActions, loadPersonLinks, loadRecords, PersonLinksChanged, saveNextActions, savePersonLink, savedMediaUri,
+import { deleteCard, detachedRecord, detachServerCard, loadNextActions, loadPersonLinks, loadRecords, PersonLinksChanged, saveNextActions, savePersonLink, savedMediaUri,
   updateLocalIndustry, updateLocalRecord, updateParticipants, type SavedRecord } from './src/records';
 import { normalizeIndustry, type CardInfo, type Edit } from './src/cardInfo';
 import { useConversationSearch } from './src/useConversationSearch';
@@ -96,6 +97,8 @@ function AccountList({ session, signOut, expired }: {
   const [serverCards, setServerCards] = useState<ContactCard[]>([]);
   const [personLinks, setPersonLinks] = useState(new Map<string, PersonLink>());
   const [showPending, setShowPending] = useState(false);
+  const [showUnassigned, setShowUnassigned] = useState(false);
+  const [hasServerList, setHasServerList] = useState(false);
   const [actions, setActions] = useState<ActionManager['items']>([]);
   const [actionError, setActionError] = useState(false);
   const writing = useRef(false);
@@ -130,7 +133,10 @@ function AccountList({ session, signOut, expired }: {
       setRecords(local.value.records);
       if (local.value.unreadable) errors.push('一部の記録を読み込めませんでした。');
     } else errors.push('端末の記録を読み込めませんでした。');
-    if (remote.status === 'fulfilled') setServerCards(remote.value);
+    if (remote.status === 'fulfilled') {
+      setServerCards(remote.value);
+      setHasServerList(true);
+    }
     else errors.push('サーバーの名刺を取得できませんでした。');
     if (links.status === 'fulfilled') setPersonLinks(links.value);
     else errors.push('人物の関連付けを読み込めませんでした。');
@@ -149,6 +155,10 @@ function AccountList({ session, signOut, expired }: {
   const localCards = records.map(record => {
     const local = savedCard(session.accountKey, record);
     const remote = record.serverCardId && !local.isDraft ? byServerId.get(record.serverCardId) : undefined;
+    // 別端末で削除された名刺は一覧に復元しない。取得結果だけでファイルを消さない。
+    if (hasServerList && record.serverCardId && !local.isDraft && !remote) {
+      return savedCard(session.accountKey, detachedRecord(record));
+    }
     // OCR確定後はサーバーの訂正を優先し、端末の写真・録音・メモと人物IDを維持する。
     return remote ? { ...local, name: remote.name, company: remote.company, department: remote.department,
       jobTitle: remote.jobTitle, email: remote.email, phone: remote.phone, serverPersonId: remote.serverPersonId,
@@ -167,6 +177,30 @@ function AccountList({ session, signOut, expired }: {
   const completed = [...personCards, ...sampleCards]
     .sort((a, b) => b.lastMetOn.localeCompare(a.lastMetOn));
   const cards = [...localCards.filter(card => card.isDraft), ...completed];
+  function refreshAfterDelete(message: string) {
+    refreshParticipants.current = false;
+    setSelected(undefined);
+    setShowPending(false);
+    setApplied(undefined);
+    search.change('');
+    setNotice(message);
+    void reloadRecords();
+  }
+  async function onServerDeleted(card: ContactCard) {
+    const id = card.serverCardId;
+    if (!id) return;
+    let message = 'サーバーの名刺を削除しました。会話と録音は残ります。';
+    if (card.record) {
+      try {
+        await detachServerCard(session.accountKey, card.record.id, id);
+      } catch {
+        message = 'サーバーの名刺は削除しましたが、この端末に写真や名刺情報が残っている可能性があります。';
+      }
+      setRecords(current => current.map(record => record.id === card.record?.id ? detachedRecord(record) : record));
+    }
+    setServerCards(current => current.filter(item => item.serverCardId !== id));
+    refreshAfterDelete(message);
+  }
   const individual = completed.flatMap(person => person.history?.filter(card => !card.shared) ?? []);
   const results = filterPeople(cards, query, applied, search.hits);
   const visible = results.map(({ person, matches }) => {
@@ -290,7 +324,7 @@ function AccountList({ session, signOut, expired }: {
   }
   const closeRegistration = (record?: SavedRecord, serverPersonId?: number) => {
     if (record) {
-      if (serverPersonId && record.serverCardId) {
+      if (!record.status && record.serverCardId) {
         const confirmed = { ...savedCard(session.accountKey, record), serverPersonId };
         setServerCards(cards => [confirmed, ...cards.filter(item => item.serverCardId !== record.serverCardId)]);
       }
@@ -312,7 +346,12 @@ function AccountList({ session, signOut, expired }: {
       <SafeAreaView style={styles.screen}>
         <StatusBar barStyle="dark-content" />
         <View style={styles.page}>
-          {showPending ? !selectedCard && <PendingActions rows={pending} manager={manager}
+          {showUnassigned ? <UnassignedConversations session={session} expired={expired} people={people}
+            local={localCards.filter(card => !card.isDraft && (card.record?.cardDeleted || card.record?.conversationOnly)
+              && (card.note || card.summary || card.audioClips?.length)
+              && !personCards.some(person => person.history.some(entry => entry.id === card.id)))}
+            close={() => { setShowUnassigned(false); void reloadRecords(); }} />
+          : showPending ? !selectedCard && <PendingActions rows={pending} manager={manager}
             close={() => setShowPending(false)} open={target => setSelected(target)} /> : <>
           <View style={styles.account}>
             <Text numberOfLines={1} style={styles.accountEmail}>{session.email}</Text>
@@ -320,6 +359,10 @@ function AccountList({ session, signOut, expired }: {
           </View>
           <View style={styles.titleRow}>
             <Text accessibilityRole="header" style={styles.title}>名刺一覧</Text>
+            <Pressable accessibilityRole="button" disabled={loading} style={styles.retry}
+              onPress={() => { setNotice(''); setShowUnassigned(true); }}>
+              <Text style={styles.exportLabel}>未割当</Text>
+            </Pressable>
             <Pressable accessibilityRole="button" disabled={loading || actionError} style={styles.exportButton}
               onPress={() => { setNotice(''); setShowPending(true); }}>
               <Text style={styles.exportLabel}>{actionError ? '未対応 —' : '未対応 ' + pending.length + '件'}</Text>
@@ -436,6 +479,7 @@ function AccountList({ session, signOut, expired }: {
         expired={expired} onDone={closeRegistration} />}
       {selectedCard && (
           <CardDetailScreen key={selectedCard.id} card={selectedCard} session={session}
+            onServerDeleted={onServerDeleted} reload={refreshAfterDelete}
             actionManager={loading || actionError ? undefined : manager} fromPending={showPending}
             onUpdateParticipants={async (id, ids) => {
               const updated = await updateParticipants(session.accountKey, id, ids);

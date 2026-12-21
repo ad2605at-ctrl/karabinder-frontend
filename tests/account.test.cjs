@@ -40,6 +40,9 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const personLinks = new Map();
   const personCards = [], moves = [];
   let sharedMeeting;
+  const deletes = [];
+  let deletionStatus;
+  let missingLinked = false;
   const registrations = [], participantPuts = [];
   const actionStore = new Map();
   let failActionSave = false;
@@ -119,12 +122,28 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       return reply(200,{...moving});
     }
     const personCard = personCards.find(card => pathname === '/cards/' + card.id);
+    if (personCard && options.method === 'DELETE') {
+      deletes.push([personCard.id,searchParams.get('keep_unassigned')]);
+      if (deletionStatus) return reply(deletionStatus,{code:'last_participant',conversation_ids:[0]});
+      if (sharedMeeting?.participant_card_ids.includes(personCard.id)) {
+        if (searchParams.get('keep_unassigned') !== 'true') {
+          return reply(409,{code:'last_participant',conversation_ids:[sharedMeeting.id]});
+        }
+        sharedMeeting.participant_card_ids = [];
+        sharedMeeting.card_id = null;
+      }
+      personCards.splice(personCards.indexOf(personCard),1);
+      return reply(204);
+    }
     if (personCard) {
       const history = sharedMeeting?.participant_card_ids.includes(personCard.id)
         ? [{...sharedMeeting,card_id:personCard.id}] : [];
       return reply(200,structuredClone({...personCard,conversations:history,notes:[]}));
     }
     if (pathname === '/conversations') {
+      if (!options.method && searchParams.get('unassigned') === 'true') {
+        return reply(200,sharedMeeting?.card_id === null ? [structuredClone(sharedMeeting)] : []);
+      }
       assert.equal(options.method,'POST');
       const body = JSON.parse(options.body);
       registrations.push([options.headers['Idempotency-Key'],body]);
@@ -260,7 +279,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       ...structuredClone(personCards),
       {id: 1, name: who + '-server', company: null, created_at: '2026-12-10T09:00:00Z',
         industry:'建設',tags:[{name:'名刺の候補'}]},
-      {...linked, name: who === 'a' ? linked.name : '確定済み'},
+      ...(!missingLinked ? [{...linked, name: who === 'a' ? linked.name : '確定済み'}] : []),
       {id: 3, name: '読み取り下書き-12345678-1234-1234-1234-123456789abc', created_at: '2026-12-10T09:00:00Z'},
       ...(who === 'a' ? [{...server,industry,tags:structuredClone(cardTags),last_met_at:conversations[0].met_at}] : []),
     ]);
@@ -292,6 +311,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name === 'react-native') return native;
       if (name === 'react-native-safe-area-context') return {SafeAreaView: 'SafeAreaView', SafeAreaProvider: 'SafeAreaProvider'};
       if (name.endsWith('/records')) return {
+        detachedRecord: record => ({...record,cardDeleted:true,serverCardId:undefined,cardInfo:undefined,photo:null}),
         PersonLinksChanged: class extends Error {},
         loadNextActions: async account => ({items:actionStore.get(account) ?? [], unreadable:false}),
         saveNextActions: async (account,key,expected,items) => {
@@ -349,7 +369,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
         scopeReads.push(key);
         return {records: [
           {id: 'local', lastMetOn: '2026-12-10', note: key.endsWith('-1') ? 'Aの記録' : 'Bの記録'},
-          {id: 'linked', serverCardId: 2, lastMetOn: '2026-12-10', cardInfo: {name: '確定済み', company: ''}},
+          {id: 'linked', serverCardId: 2, lastMetOn: '2026-12-10', cardInfo: {name: '確定済み', company: ''},
+            note: missingLinked ? '残した端末メモ' : undefined},
           ...(key.endsWith('-1') ? [{id: 'second', personId: 'server-4', lastMetOn: '2026-12-14', note: '再会のメモ',
             audio: ['one.m4a','two.m4a'].map(file => ({file,durationMillis:6000})),
             cardInfo: {name: '現在の氏名', company: '新会社'}}] : []),
@@ -358,7 +379,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
-      return load(relative + (/AccountGate|CardDetailScreen|CardFilterScreen|MailDraftScreen|PersonLinkScreen|ParticipantPicker|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|ConversationTags|NextActions|Recordings|ExportScreen/.test(name) ? '.tsx' : '.ts'));
+      return load(relative + (/AccountGate|CardDetailScreen|CardFilterScreen|MailDraftScreen|PersonLinkScreen|ParticipantPicker|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|ConversationTags|NextActions|Recordings|ExportScreen|ServerCardDeletion/.test(name) ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
       URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});
@@ -1368,6 +1389,74 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     assert.equal(registrations.length,2);
     sharedMeeting=undefined;
     personCards.length=0;
+    await restart();
+  });
+  await t.test('server deletion targets only the selected card, requires explicit consent and allows reassignment', async () => {
+    personCards.push(
+      {id:11,person_id:101,name:'削除対象',company:'旧会社',created_at:'2026-10-01T09:00:00Z'},
+      {id:12,person_id:101,name:'残す名刺',company:'新会社',created_at:'2026-11-01T09:00:00Z'});
+    sharedMeeting = {id:812,card_id:11,participant_card_ids:[11],event_name:'削除確認',summary:'相談メモ',
+      met_at:'2026-12-20T09:00:00Z'};
+    await restart();
+    const person = () => cards().find(c=>c.id==='person-101');
+    async function open() {
+      const row = ui.root.findByType('FlatList').props.renderItem({item:person()});
+      await act(async()=>row.props.onPress());
+      if (person().history.length > 1) await press('開く');
+      await press('サーバーの名刺を削除');
+    }
+    await open();
+    assert(hasText('削除対象'));
+    await press('キャンセル');
+    assert.equal(deletes.length,0);
+    for (const status of [409,503,404]) {
+      deletionStatus=status;
+      await press('サーバーの名刺を削除');
+      await press('この1枚を削除');
+      assert(!hasText('未割当で残して削除'));
+      if (status !== 404) await press('詳細へ戻る');
+    }
+    deletionStatus=undefined;
+    assert.equal(person().history.length,2);
+    await open();
+    await press('この1枚を削除');
+    assert(hasText('未割当で残して削除'));
+    assert(hasText('削除確認'));
+    await press('キャンセル');
+    assert.equal(personCards.length,2);
+    await press('サーバーの名刺を削除');
+    await press('この1枚を削除');
+    const submit = ui.root.findAllByType('Pressable').find(node =>
+      node.findAllByType('Text').some(text=>text.children.includes('未割当で残して削除'))).props.onPress;
+    await act(async()=>{ await Promise.all([submit(),submit()]); });
+    assert.deepEqual(deletes,[...Array(5).fill([11,null]),[11,'true']]);
+    assert.equal(person().history.length,1);
+    assert.equal(person().name,'残す名刺');
+    await restart();
+    await press('未割当');
+    assert(hasText('相談メモ'));
+    await press('参加者を割り当てる');
+    await press('残す名刺');
+    await press('参加者を保存');
+    assert.deepEqual(participantPuts.at(-1).expected_card_ids,[]);
+    assert.deepEqual(sharedMeeting.participant_card_ids,[12]);
+    assert(hasText('サーバーに未割当の会話はありません。'));
+    await press('戻る');
+    sharedMeeting=undefined;
+    await open();
+    await press('この1枚を削除');
+    assert.equal(person(),undefined);
+    assert.deepEqual(deletes.at(-1),[12,null]);
+    await restart();
+  });
+  await t.test('a remote deletion hides the linked OCR card but keeps the local note accessible', async () => {
+    missingLinked=true;
+    await restart();
+    assert(!cards().some(card=>card.id==='linked'));
+    await press('未割当');
+    assert(hasText('残した端末メモ'));
+    assert(!hasText('参加者を割り当てる'));
+    missingLinked=false;
     await restart();
   });
   await t.test('export a local card without network and retain the original on cancel', async () => {

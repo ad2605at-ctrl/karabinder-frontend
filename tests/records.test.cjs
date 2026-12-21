@@ -58,6 +58,7 @@ function setup(t) {
     return {
       updateParticipants: (...args) => output.updateParticipants(accountKey, ...args),
       deleteCard: id => output.deleteCard(accountKey, id),
+      detachServerCard: (...args) => output.detachServerCard(accountKey, ...args),
       loadRecords: () => output.loadRecords(accountKey),
       loadNextActions: () => output.loadNextActions(accountKey),
       saveNextActions: (...args) => output.saveNextActions(accountKey, ...args),
@@ -82,6 +83,27 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+test('confirmed OCR deletion removes only matching card files and retains registration content', async t => {
+  const {store,load,photo,clips} = setup(t);
+  const info = {name:'テスト',company:'会社',job_title:'',email:'',phone:''};
+  for (const account of [store,load('test-2')]) {
+    await account.saveRecord('ocr',date,photo,clips,'登録時メモ',info,7,undefined,['guest']);
+  }
+  await assert.rejects(store.detachServerCard('ocr',8),/一致/);
+  assert(fs.existsSync(store.recordFileUri('ocr','photo.jpg')));
+  await store.detachServerCard('ocr',7);
+  const {records,unreadable} = await load().loadRecords();
+  assert.equal(unreadable,0);
+  assert.equal(records[0].cardDeleted,true);
+  assert.equal(records[0].serverCardId,undefined);
+  assert.equal(records[0].cardInfo,undefined);
+  assert.equal(records[0].note,'登録時メモ');
+  assert.equal(records[0].participantIds[0],'guest');
+  assert.equal(fs.readFileSync(store.recordFileUri('ocr','audio-0.m4a'),'utf8'),'synthetic-audio');
+  assert(!fs.existsSync(store.recordFileUri('ocr','photo.jpg')));
+  assert.equal((await load('test-2').loadRecords()).records[0].serverCardId,7);
+});
+
 test('next actions survive restart and failed saves and isolate accounts, local and server meetings', async t => {
   const {store,load,fail} = setup(t);
   await store.saveRecord('4',date,null,[],'元の記録');

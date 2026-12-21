@@ -15,7 +15,7 @@ export type Session = {
 export class Unauthorized extends Error {}
 
 export class ApiError extends Error {
-  constructor(readonly status: number) {
+  constructor(readonly status: number, readonly data?: unknown) {
     super(`APIがエラーを返しました（HTTP ${status}）。`);
   }
 }
@@ -78,7 +78,13 @@ export async function request(path: string, options: RequestInit,
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
     if (response.status === 401) throw new Unauthorized();
-    if (!response.ok) throw new ApiError(response.status);
+    if (!response.ok) {
+      let data: unknown;
+      if (response.status === 409 && options.method === 'DELETE') {
+        try { data = await response.json(); } catch { /* 不明な競合では再送しない */ }
+      }
+      throw new ApiError(response.status, data);
+    }
     if (response.status === 204) return;
     return await response.json();
   } catch (error) {
@@ -431,6 +437,41 @@ export async function updateCardIndustry(session: Session, id: number, value: st
     body: JSON.stringify({ industry }),
   });
   if (card.id !== id || card.industry !== industry) throw new Error('業界の保存を確認できませんでした。');
+}
+
+// 通常は204。最後の参加者が外れる場合だけ、再確認が必要な会話IDを返す。
+export async function deleteServerCard(session: Session, id: number, keepUnassigned = false): Promise<number[] | undefined> {
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error('名刺IDが不正です。');
+  const path = '/cards/' + id + (keepUnassigned ? '?keep_unassigned=true' : '');
+  try {
+    const result = await request(path, { method: 'DELETE', headers: bearer(session.token) });
+    if (result !== undefined) throw new Error('削除を確認できませんでした。');
+  } catch (error) {
+    if (!keepUnassigned && error instanceof ApiError && error.status === 409) {
+      const body = error.data as { code?: unknown; conversation_ids?: unknown } | undefined;
+      if (body?.code === 'last_participant' && isCardIdList(body.conversation_ids) && body.conversation_ids.length) {
+        return body.conversation_ids;
+      }
+    }
+    throw error;
+  }
+}
+
+export async function loadUnassigned(session: Session, signal: AbortSignal) {
+  const items = new Map<number, Conversation>();
+  const limit = 100;
+  for (let offset = 0; ; offset += limit) {
+    const page = await request(`/conversations?unassigned=true&limit=${limit}&offset=${offset}`,
+      { headers: bearer(session.token), signal });
+    if (!Array.isArray(page)) throw new Error('未割当の会話を取得できませんでした。');
+    for (const item of page) {
+      if (!isConversation(item) || item.participant_card_ids?.length !== 0 || item.card_id !== null || items.has(item.id)) {
+        throw new Error('未割当の会話を確認できませんでした。');
+      }
+      items.set(item.id, item);
+    }
+    if (page.length < limit) return [...items.values()];
+  }
 }
 
 export async function loadAccountCards(session: Session): Promise<ContactCard[]> {
