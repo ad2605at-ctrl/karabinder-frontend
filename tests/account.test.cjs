@@ -323,6 +323,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name === 'expo-crypto') return {randomUUID:() => 'uuid', CryptoDigestAlgorithm: {SHA256: 'sha256'},
         digestStringAsync: async (algorithm, value) => createHash(algorithm).update(value).digest('hex')};
       if (name === 'react-native') return native;
+      if (name === 'react-native-svg') return { Svg: 'Svg', Path: 'Path' };
       if (name === 'react-native-safe-area-context') return {SafeAreaView: 'SafeAreaView', SafeAreaProvider: 'SafeAreaProvider'};
       if (name.endsWith('/records')) return {
         detachedRecord: record => ({...record,cardDeleted:true,serverCardId:undefined,cardInfo:undefined,photo:null}),
@@ -416,7 +417,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const input = label => ui.root.findByProps({accessibilityLabel:label}).props;
   const type = (label, text) => act(async () => { input(label).onChangeText(text); });
   async function press(label) {
-    const button = ui.root.findAllByType('Pressable').find(node => node.findAllByType('Text').some(text => text.children.includes(label)));
+    const button = ui.root.findAllByType('Pressable').find(node => node.props.accessibilityLabel === label ||
+      node.findAllByType('Text').some(text => text.children.includes(label)));
     assert(button && !button.props.disabled, label);
     await act(async () => { await button.props.onPress(); });
   }
@@ -571,14 +573,14 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     await press('完了にする');
     assert(hasText('未対応のアクションはありません。'));
     await restart();
-    assert(hasText('未対応 0件'));
+    assert(ui.root.findByProps({accessibilityLabel:'未対応 0件'}));
     await openGroup();
     assert(hasText('来週電話') && hasText('完了済み'));
     await press('開く'); await press('表示する');
     assert(hasText('完了済み') && hasText('2001/01/01'));
     await press('未対応に戻す');
     await press('戻る');
-    assert(hasText('未対応 1件'));
+    assert(ui.root.findByProps({accessibilityLabel:'未対応 1件'}));
     actionStore.clear();
     await restart();
   });
@@ -836,14 +838,18 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     assert.equal(cards()[0].history.length, 3);
   });
   await restart();
+  await press('アカウント');
   assert(hasText('a@example.test'));
+  await press('閉じる');
   offline = true;
   await restart();
   assert.equal(ui.root.findAllByType('FlatList').length, 0);
   assert.equal(secure.size, 1);
   offline = false;
   await press('もう一度確認');
+  await press('アカウント');
   assert(hasText('a@example.test'));
+  await press('閉じる');
   const group = cards().find(card => card.id === 'server-4');
   assert.equal(group.history.length, 2);
   assert.equal(group.name, '現在の氏名');
@@ -897,6 +903,10 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     await press('再生');
     await press('録音');
     assert(players[2].released && !players[2].playing);
+    await press('録音');
+    await press('再生');
+    await press('基本情報');
+    assert(players[3].released && !players[3].playing);
     assert.equal(reads.length, 0);
   });
   await t.test('local industry saves to the displayed card, not the person ID', async () => {
@@ -905,6 +915,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     await press('業界を保存');
     assert(hasText('教育'));
     assert.equal(edits.length, 0);
+    await press('会話履歴');
   });
   await press('開く');
   assert(hasText('初回のメモ') && hasText('初回の要約'));
@@ -1299,11 +1310,13 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     await openRow(cards().find(c => c.id === 'linked'));
     assert(hasText('まだ会話がありません。'));
     const beforeReview = edits.length;
+    await press('名刺・OCR');
     await press('空欄に反映して確認');
     assert.equal(input('氏名').value,'確定済み');
     assert.equal(input('会社名').value,'候補の会社');
     await press('キャンセル');
     assert.equal(edits.length,beforeReview);
+    await press('会話履歴');
     await press('その他の操作');
     assert(!hasText('フォローメールの下書き'));
     await press('文字起こし原文');
@@ -1502,6 +1515,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     await restart();
   });
   await t.test('export a local card without network and retain the original on cancel', async () => {
+    await press('その他');
     await press('CSV出力');
     const data = ui.root.findAllByType('FlatList').at(-1).props.data;
     assert(!data.some(card => card.isSample || card.isDraft));
@@ -1541,6 +1555,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     try { await assert.rejects(attempt, Unauthorized); } finally { exportStatus = 200; }
   });
   await t.test('CSV preview filters server IDs, selects individual meetings, and retries after failure', async () => {
+    await press('その他');
     await press('CSV出力');
     await type('出力する名刺を検索', server.name);
     await press('表示分をすべて選択');
@@ -1565,6 +1580,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     assert(!files.at(-1).exists);
     await press('閉じる');
   });
+  await press('アカウント');
   await press('サインアウト');
   assert.equal(secure.size, 0);
   assert.equal(ui.root.findAllByType('FlatList').length, 0);

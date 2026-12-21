@@ -38,10 +38,11 @@ class File {
 async function setup(t, responses, draft, people = []) {
   const calls = [], snapshots = [], saved = [];
   const native = { StyleSheet: { create: value => value }, Platform: { OS: 'ios' } };
-  for (const tag of ['Text', 'TextInput', 'View', 'Image', 'Modal', 'Pressable', 'ScrollView', 'KeyboardAvoidingView']) {
+  for (const tag of ['Text', 'TextInput', 'View', 'Image', 'StatusBar', 'Modal', 'Pressable', 'ScrollView', 'KeyboardAvoidingView']) {
     native[tag] = tag;
   }
   const mocks = {
+    'react-native-svg': {Svg: 'Svg', Path: 'Path'},
     'expo-file-system': { File },
     react: React, 'react/jsx-runtime': require('react/jsx-runtime'), 'react-native': native,
     'react-native-safe-area-context': { SafeAreaProvider: 'Provider', SafeAreaView: 'Area' },
@@ -69,7 +70,7 @@ async function setup(t, responses, draft, people = []) {
     return { status, ok: status === 200, json: async () => response };
   }
   for (const file of ['cardInfo.ts', 'conversations.ts', 'session.ts', 'processing.ts', 'cardOcr.ts', 'people.ts', 'PersonCandidates.tsx',
-    'ParticipantPicker.tsx', 'IndustryChoices.tsx', 'CardInfoEditor.tsx', 'RegistrationScreen.tsx']) {
+    'Design.tsx', 'ParticipantPicker.tsx', 'IndustryChoices.tsx', 'CardInfoEditor.tsx', 'RegistrationScreen.tsx']) {
     const source = fs.readFileSync(path.join(__dirname, '..', 'src', file), 'utf8');
     const js = ts.transpileModule(source, { compilerOptions: {
       module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
@@ -99,6 +100,8 @@ async function setup(t, responses, draft, people = []) {
   };
   const field = label => ui.root.findByProps({ accessibilityLabel: label }).props;
   const type = async (label, value) => act(async () => { field(label).onChangeText(value); });
+  assert(button('写真','tab').props.accessibilityState.selected);
+  assert(button('写真から読み取る'));
   await press('名刺情報');
   assert.equal(ui.root.findByType('Image').props.source.uri, 'file:///card.jpg');
   return { press, field, type, calls, saved, snapshots, button };
@@ -237,7 +240,9 @@ test('retry from a draft sends the photo bytes in the Expo multipart file field'
   const draft = { id: 'draft', capturedAt: new Date().toISOString(), photo: 'photo.jpg',
     audio: [], serverCardId: 11, photoUploaded: false };
   const screen = await setup(t, [{}, {status: 'done', draft: {name: '見本'}}], draft);
+  await screen.press('写真');
   await screen.press('写真から読み取る');
+  assert(screen.button('名刺情報','tab').props.accessibilityState.selected);
   assert.equal(screen.calls[0].path, '/cards/11/image');
   const { body, boundary } = await convertFormDataAsync(screen.calls[0].body);
   const form = await new Response(body, {

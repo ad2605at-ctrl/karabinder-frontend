@@ -98,6 +98,7 @@ test('registration, drafts, candidates, participant changes and deletion', async
       if(name==='csv-parse/browser/esm/sync')return require(name);
       if(name==='react')return React;
       if(name==='react/jsx-runtime')return require('react/jsx-runtime');
+      if(name==='react-native-svg')return {Svg:'Svg',Path:'Path'};
       if(name==='react-native')return native;
       if(name.endsWith('/AccountGate'))return {AccountGate:({children})=>children({accountKey:'account-a'},()=>{},()=>{})};
       if(name.endsWith('/session'))return api;
@@ -128,7 +129,7 @@ test('registration, drafts, candidates, participant changes and deletion', async
   let ui;
   const text=node=>node.children.map(c=>typeof c==='string'?c:text(c)).join('');
   const scope=()=>ui.root.findAllByType(Registration)[0]??ui.root.findAllByType(Detail)[0]??ui.root;
-  const button=label=>scope().findAllByType('Pressable').find(n=>text(n)===label);
+  const button=label=>scope().findAllByType('Pressable').find(n=>n.props.accessibilityLabel===label||text(n)===label);
   async function press(label){
     const target=button(label);assert(target,'button: '+label);assert(!target.props.disabled,'enabled: '+label);
     await act(async()=>{await target.props.onPress();});
@@ -147,14 +148,26 @@ test('registration, drafts, candidates, participant changes and deletion', async
   }
   try {
     await act(async()=>{ui=create(React.createElement(App));});
-    await press('＋ 登録');await press('メモ・その他');await input('会話のメモ','会話の下書き\n次回連絡');
+    const days=()=>ui.root.findAll(n=>n.type?.name==='CardRow').map(n=>n.props.card.lastMetOn);
+    const original=days();
+    await press('新しい順');assert.deepEqual(days(),[...original].sort());
+    await press('古い順');assert.deepEqual(days(),original);
+    await press('＋ 登録');await press('名刺情報');await input('会社名','入力中');
+    await press('下書き保存して戻る');
+    assert(has('名刺情報を保存するには、氏名またはメールアドレスを入力してください。'));
+    await press('戻る');
+    assert(confirmation.buttons.some(choice=>choice.text==='編集を続ける'));
+    assert.equal(scope().findByProps({accessibilityLabel:'会社名'}).props.value,'入力中');
+    await input('会社名','');await press('メモ');await input('会話のメモ','会話の下書き\n次回連絡');
     await press('録音');await press('参加者');await participant('B');await press('下書き保存して戻る');
     assert.equal(stops,1);assert.equal(saved[0].status,'draft');assert.equal(saved[0].audio.length,1);
     await act(async()=>ui.unmount());
     await act(async()=>{ui=create(React.createElement(App));});
+    await press('下書き 1');
+    assert.equal(ui.root.findAll(n=>n.type?.name==='CardRow').length,1);
     await row('record-1');assert(has('下書きを再開'));assert(has('保存済みの録音 1件'));
     assert.equal(starts,1); // Resuming does not restart the microphone.
-    await press('メモ・その他');
+    await press('メモ');
     assert.equal(scope().findByType('TextInput').props.value,'会話の下書き\n次回連絡');
     await input('会話のメモ','A・Bの会話');
     await press('名刺情報');await input('氏名','A');await input('会社名','Aの会社');
@@ -179,10 +192,15 @@ test('registration, drafts, candidates, participant changes and deletion', async
     await input('氏名・会社名・会話で検索','');
     await row('C');assert(has('C'));assert(has('A・Bの会話'));await press('戻る');
     await press('＋ 登録');await press('名刺情報');await input('氏名','A');
-    await press('この人物に追加');await press('メモ・その他');await input('会話のメモ','再会');
+    await press('この人物に追加');await press('メモ');await input('会話のメモ','再会');
     await press('完了');assert.equal(saved[0].personId,'record-1');
     await row('record-1');assert(has('名刺・会話の履歴'));
     assert(has('再会'));
+    const activeTab=()=>text(scope().findAllByType('Pressable').find(n=>
+      n.props.accessibilityRole==='tab' && n.props.accessibilityState.selected));
+    assert.equal(activeTab(),'会話履歴');
+    await press('名刺・OCR');assert.equal(activeTab(),'名刺・OCR');
+    await press('基本情報');assert.equal(activeTab(),'基本情報');
     await press('この名刺を削除');
     assert(confirmation.message.includes('Aの会社') || confirmation.message.includes('A'));
     assert(confirmation.buttons.some(choice => choice.text === 'キャンセル' && choice.style === 'cancel'));
@@ -197,7 +215,7 @@ test('registration, drafts, candidates, participant changes and deletion', async
     await row(1); assert(!button('この名刺を削除')); await press('戻る');
 
     // Share a memo between existing contacts without creating an extra card.
-    await press('＋ 登録'); await press('メモ・その他'); await input('会話のメモ','合同打ち合わせ');
+    await press('＋ 登録'); await press('メモ'); await input('会話のメモ','合同打ち合わせ');
     await press('参加者'); await participant('A'); await participant('B');
     await participant('C'); await participant('C');
     await press('下書き保存して戻る');
@@ -233,7 +251,7 @@ test('registration, drafts, candidates, participant changes and deletion', async
       await press('この名刺を別人に分ける'); await press('分ける');
       assert(links.get(id).personId.startsWith('local-person-'));
     }
-    await press('＋ 登録'); await press('メモ・その他'); await input('会話のメモ','分離後の会話');
+    await press('＋ 登録'); await press('メモ'); await input('会話のメモ','分離後の会話');
     await press('参加者'); await participant('Y'); await participant('Z');
     await press('録音'); await press('停止'); await press('完了');
     await act(async()=>ui.unmount());
@@ -252,12 +270,12 @@ test('registration, drafts, candidates, participant changes and deletion', async
       assert(has('合同会議の資料を共有'));
       await press('戻る');
     }
-    assert(has('未対応 1件'));
+    assert(button('未対応 1件'));
     await row('X'); assert(!has('分離後の会話') && !has('合同会議の資料を共有'));
     await act(async()=>ui.unmount());
     saved=[];
     await act(async()=>{ui=create(React.createElement(App));});
-    await press('＋ 登録');await press('メモ・その他');await input('会話のメモ','同期32');await press('完了');
+    await press('＋ 登録');await press('メモ');await input('会話のメモ','同期32');await press('完了');
     assert.equal(submissions.length,0);
     await press('同期');assert(has('端末に保存済み'));
     await press('クラウドに保存');assert(has('送信失敗'));

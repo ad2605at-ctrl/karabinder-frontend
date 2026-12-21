@@ -92,17 +92,24 @@ function Editor({ session, expired, conversation, saving, setSaving }: Props) {
     }
   }
 
+  if (current && !draft && !error) return <View style={s.scope}>
+    <View style={s.row}>
+      <Text style={s.scopeLabel}>{describe(current)}</Text>
+      <Pressable accessibilityRole="button" disabled={saving} style={[s.action, s.change, saving && s.disabled]}
+        onPress={() => { setDraft(current); setNotice(''); }}>
+        <Text style={s.label}>共有範囲を変更</Text>
+      </Pressable>
+    </View>
+    {!!notice && <Text accessibilityLiveRegion="polite" style={s.body}>{notice}</Text>}
+  </View>;
   return <View style={s.panel}>
     <Text style={s.title}>共有範囲</Text>
     {!!notice && <Text accessibilityLiveRegion="polite" style={s.body}>{notice}</Text>}
     {error ? <>
       <Text accessibilityRole="alert" style={s.error}>{error}</Text>
       <Action label="共有範囲を再読み込み" onPress={reload} />
-    </> : !current || (editing && team === undefined) ? <Text style={s.hint}>共有範囲を確認中…</Text>
-    : !draft ? <>
-      <Text style={s.body}>{describe(current)}</Text>
-      <Action label="共有範囲を変更" disabled={saving} onPress={() => { setDraft(current); setNotice(''); }} />
-    </> : <>
+    </> : !current || !draft || (editing && team === undefined) ? <Text style={s.hint}>共有範囲を確認中…</Text>
+    : <>
       {team ? <Text style={s.hint}>所属チーム　{team.name}（{team.members.length}人）</Text> :
         <Text style={s.hint}>名刺一覧の「社内共有」でチームを作成するか、管理者にメンバー追加を依頼してください。</Text>}
       {confirm ? <>
@@ -139,6 +146,9 @@ function Editor({ session, expired, conversation, saving, setSaving }: Props) {
 }
 
 export const s = StyleSheet.create({
+  scope: { gap: 8, paddingBottom: 12, borderBottomWidth: 1, borderColor: '#dfe8e3' },
+  scopeLabel: { flexGrow: 1, flexBasis: 130, fontSize: 14, lineHeight: 21, color: '#455e52' },
+  change: { borderRadius: 12, backgroundColor: '#e7f3ed' },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
   title: { color: '#172f28', fontSize: 18, fontWeight: '700' },
   body: { color: '#172f28', fontSize: 16, lineHeight: 24 },

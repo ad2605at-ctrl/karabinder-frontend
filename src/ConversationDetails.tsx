@@ -46,7 +46,8 @@ function Transcript({ session, expired, cardId, id }: Account & { cardId: number
   return <Text selectable style={styles.body}>{text?.trim() ? text : '文字起こしは未生成です。'}</Text>;
 }
 
-export function ConversationDetails({ card, meeting, notes, session, expired, saving, openMail }: Account & {
+export function ConversationDetails({ card, meeting, notes, session, expired, saving, openMail, active }: Account & {
+  active: boolean;
   card: ContactCard; meeting?: Conversation; notes?: CardHistory['notes'];
   saving: boolean; openMail: () => void;
 }) {
@@ -76,8 +77,8 @@ export function ConversationDetails({ card, meeting, notes, session, expired, sa
       {!note && !notes?.length && <Text style={styles.body}>メモはありません。</Text>}
     </Section>
     <Section title="録音">
-      <Recordings session={session} expired={expired} audioId={audioId} recordings={meeting?.recordings}
-        clips={original ? card.audioClips : undefined} />
+      {active && <Recordings session={session} expired={expired} audioId={audioId} recordings={meeting?.recordings}
+        clips={original ? card.audioClips : undefined} />}
     </Section>
     {!card.isSample && <Section title="その他の操作">
       {!serverId ? <Text style={styles.body}>{!card.serverCardId
