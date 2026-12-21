@@ -2,17 +2,19 @@ import { useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ContactFields } from './CardInfoEditor';
 import { conversationDate } from './conversations';
-import { contactFields, isPendingName, type Edit } from './cardInfo';
+import { contactFields, fillFromOcr, isPendingName, type CardInfo, type Edit } from './cardInfo';
 import { EditConflict, Unauthorized, type CardHistory } from './session';
 import type { ContactCard } from './sampleCards';
 
 type Props = {
+  ocr?: CardInfo;
   card: ContactCard; detail?: CardHistory; save: (edit: Edit) => Promise<void>;
   cancel: () => void; expired: () => void; saving: boolean; setSaving: (busy: boolean) => void;
 };
 
-export function DetailEditor({ card, detail, save, cancel, expired, saving, setSaving }: Props) {
-  const [draft, setDraft] = useState<Edit>();
+export function DetailEditor({ card, detail, save, cancel, expired, saving, setSaving, ocr }: Props) {
+  const [draft, setDraft] = useState<Edit | undefined>(() => ocr && detail ?
+    { kind: 'card', info: fillFromOcr(detail.info, ocr, true) } : undefined);
   const [error, setError] = useState('');
   const submitting = useRef(false);
   const info = detail?.info ?? {
@@ -84,6 +86,7 @@ export function DetailEditor({ card, detail, save, cancel, expired, saving, setS
       <ScrollView key={draft?.kind ?? 'menu'} keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets contentContainerStyle={styles.content}>
         <Text accessibilityRole="header" style={styles.title}>{title}</Text>
+        {!!ocr && <Text style={styles.preview}>空欄と仮の氏名「氏名未登録」に候補を入れました。確認・修正して「保存」を押してください。</Text>}
         <Text style={styles.preview}>{info.name || '氏名未登録'}　{info.company}</Text>
         {!draft ? <>
           {option('名刺情報', '氏名・会社名・部署・役職・メールアドレス・電話番号', { kind: 'card', info })}

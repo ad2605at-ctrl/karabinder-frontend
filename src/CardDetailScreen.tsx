@@ -17,6 +17,8 @@ import { conversationDate, newestFirst, type Conversation, type NewConversation 
 import { normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 import { DetailEditor } from './DetailEditor';
 import { IndustryChoices } from './IndustryChoices';
+import { AiProgress } from './AiProgress';
+import type { Result } from './processing';
 
 type AccountProps = { session: Session; expired: () => void };
 
@@ -91,6 +93,12 @@ function useServerHistory(session: Session, id: number | undefined, expired: () 
   return {
     detail: loaded && loaded.id === id ? loaded.detail : undefined,
     setDetail: (detail: CardHistory) => { if (id) setLoaded({ id, detail }); },
+    reflectResult: (value: Result) => setLoaded(current => {
+      if (!current || current.id !== id) return current;
+      const conversations = current.detail.conversations.map(item => item.id === value.id ?
+        { ...item, summary: value.summary, transcript: value.transcript, pain_points: value.pain_points } : item);
+      return { ...current, detail: { ...current.detail, conversations } };
+    }),
     failed, retry: () => setAttempt(value => value + 1),
   };
 }
@@ -184,6 +192,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
   const card = info ? { ...selected, ...info, jobTitle: info.job_title } : selected;
   const [saving, setSaving] = useState(false);
   const [mode, setMode] = useState<'detail' | 'edit' | 'add' | 'mail' | 'person' | 'delete'>('detail');
+  const [ocr, setOcr] = useState<CardInfo>();
   const [notice, setNotice] = useState('');
   const [meetingId, setMeetingId] = useState(initialMeetingId);
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -331,6 +340,9 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
     add={() => { setNotice(''); setMode('add'); }}
     select={id => { setMeetingId(id); setNotice(''); scroll.current?.scrollTo({ y: 0 }); }}>
     {missing && <Text accessibilityRole="alert" style={styles.error}>元の会話を確認できませんでした。</Text>}
+    {!!card.serverCardId && !!meeting?.id && !!(meeting.recording_count || meeting.recordings?.length || meeting.audio_url) &&
+      <AiProgress session={session} expired={expired} disabled={saving} showResult={false} onResult={history.reflectResult}
+        target={{ kind: 'conversation', id: meeting.id, cardId: card.serverCardId }} />}
     {serverIds && <View style={styles.industry}>
       <Text accessibilityRole="header" style={styles.sectionTitle}>会話の参加者</Text>
       <Text style={styles.secondary}>サーバー保存　会話 #{meeting?.id}</Text>
@@ -444,7 +456,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
             : mode === 'add' ? <ConversationForm card={card} save={add} cancel={cancel}
               options={card.serverPersonId || history.detail?.conversations.some(item => item.participant_card_ids) ? options : []}
               saving={saving} setSaving={setSaving} expired={expired} />
-            : mode === 'edit' ? <DetailEditor card={card} detail={history.detail} save={save} cancel={cancel}
+            : mode === 'edit' ? <DetailEditor card={card} detail={history.detail} save={save} cancel={cancel} ocr={ocr}
               saving={saving} setSaving={setSaving} expired={expired} /> : <>
             <View style={styles.header}>
               <Pressable
@@ -458,7 +470,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
               <Text accessibilityRole="header" style={styles.title}>名刺の詳細</Text>
               {!card.shared && !card.isSample && (!card.serverCardId || history.detail) && (
                 <Pressable accessibilityRole="button" disabled={saving} style={styles.back}
-                  onPress={() => { setNotice(''); setMode('edit'); }}>
+                  onPress={() => { setNotice(''); setOcr(undefined); setMode('edit'); }}>
                   <Text style={styles.backLabel}>編集</Text>
                 </Pressable>
               )}
@@ -487,7 +499,12 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
                 {details}
               </View> : card.serverCardId ? (
                 <ServerHistory key={card.serverCardId} id={card.serverCardId} session={session} expired={expired}
-                  history={history} saving={saving} setSaving={setSaving}>{conversations}</ServerHistory>
+                  history={history} saving={saving} setSaving={setSaving}>
+                  {!!card.thumbnail && record?.photoUploaded !== false && <AiProgress session={session}
+                    expired={expired} disabled={saving} target={{ kind: 'ocr', id: card.serverCardId }}
+                    review={draft => { setOcr(draft); setNotice(''); setMode('edit'); }} />}
+                  {conversations}
+                </ServerHistory>
               ) : <View style={styles.summary}>
                 {!card.isSample && <IndustryEditor key={card.id} value={card.industry ?? ''} expired={expired}
                   saving={saving} setSaving={setSaving} save={industry => saveLocalIndustry(String(card.id), industry)} />}

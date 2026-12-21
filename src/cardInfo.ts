@@ -20,6 +20,17 @@ export const contactFields = [
   { key: 'email', label: 'メールアドレス' }, { key: 'phone', label: '電話番号' },
 ] as const;
 
+export function fillFromOcr(info: CardInfo, draft: CardInfo, placeholder = false) {
+  const updated = { ...info };
+  for (const { key } of contactFields) {
+    const field = draft[key]?.trim();
+    if (field && (!info[key]?.trim() || (placeholder && key === 'name' && info.name === '氏名未登録'))) {
+      updated[key] = field;
+    }
+  }
+  return updated;
+}
+
 export function normalizeIndustry(value?: string | null) {
   const name = value?.trim() ?? '';
   return name === '未設定' ? '' : name;

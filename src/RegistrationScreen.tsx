@@ -44,6 +44,7 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
   }
   const [cardInfo, setCardInfo] = useState(draft?.cardInfo ?? emptyCardInfo);
   const [reading, setReading] = useState(false);
+  const [waitingOcr, setWaitingOcr] = useState(false);
   // 自分の記録IDは明示的に別人を選んだ状態。未選択と区別して下書きに保存する。
   const [personId, setPersonId] = useState(draft?.personId);
   const [ownerChanged, setOwnerChanged] = useState(false);
@@ -134,13 +135,21 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
         await snapshot(recording.savedClips.current);
       }
       if (signal.aborted) throw new Error('読み取り中止');
-      await uploadPhoto(session, serverId.current, uri, signal);
-      uploaded.current = uri;
-      return await readOcr(session, serverId.current, signal);
+      const sent = uploaded.current === uri;
+      if (!sent) {
+        await uploadPhoto(session, serverId.current, uri, signal);
+        uploaded.current = uri;
+        await snapshot(recording.savedClips.current);
+      }
+      if (signal.aborted) throw new Error('読み取り中止');
+      setWaitingOcr(true);
+      return await readOcr(session, serverId.current, signal, sent);
     } catch (error) {
       if (error instanceof Unauthorized) expired();
       else if (serverId.current && !uploaded.current) setUnsentPhoto(uri);
       throw error;
+    } finally {
+      setWaitingOcr(false);
     }
   };
   const cameraBusy = camera.phase === 'requesting' || camera.phase === 'capturing' || reading;
@@ -258,7 +267,8 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
               onPress={() => togglePanel('participants')} style={styles.more}>
               <Text style={styles.mediaLabel}>{panel === 'participants' ? '参加者を確認して戻る' : '参加者'}</Text>
             </Pressable>
-            <Pressable accessibilityRole="button" disabled={recording.busy || cameraBusy}
+            {waitingOcr && <Text style={styles.previewLabel}>読み取り中です。下書き保存して次の登録に進めます。</Text>}
+            <Pressable accessibilityRole="button" disabled={recording.busy || (cameraBusy && !waitingOcr)}
               onPress={recording.saveDraft} style={styles.more}>
               <Text style={styles.mediaLabel}>下書き保存して戻る</Text>
             </Pressable>

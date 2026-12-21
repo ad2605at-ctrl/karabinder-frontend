@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { contactFields, isCardInfo, normalizeIndustry, type CardInfo, type CardReader } from './cardInfo';
+import { contactFields, fillFromOcr, isCardInfo, normalizeIndustry, type CardInfo, type CardReader } from './cardInfo';
 import { IndustryChoices } from './IndustryChoices';
 
 export function ContactFields({ value, onChange, disabled }: {
@@ -43,15 +43,10 @@ export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, 
       const result = await readCard(photoUri, controller.signal);
       if (!isCardInfo(result)) throw new Error('Invalid OCR response');
       if (controller.signal.aborted) return;
-      const updated = { ...value };
-      for (const { key } of contactFields) {
-        const field = result[key]?.trim();
-        if (field && !value[key]?.trim()) updated[key] = field;
-      }
-      onChange(updated);
+      onChange(fillFromOcr(value, result));
       setMessage('読み取りが完了しました。写真と見比べて、空欄や誤りを修正してください。');
     } catch {
-      if (!controller.signal.aborted) setMessage('読み取れませんでした。手入力で補完できます。');
+      if (!controller.signal.aborted) setMessage('読み取れませんでした。「写真から読み取る」で再確認・再試行できます。手入力も可能です。');
     } finally {
       if (request.current === controller) {
         setReading(false);

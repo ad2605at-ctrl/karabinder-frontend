@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { FlatList, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { syncError, syncLabel, syncRecord } from './cloudSync';
+import { AiProgress } from './AiProgress';
 import { conversationDate } from './conversations';
 import { ParticipantPicker, serverOptions } from './ParticipantPicker';
 import { participantIndex, serverTarget, type Person, type PersonLink } from './people';
@@ -20,6 +21,7 @@ export function SyncScreen({ records, people, links, session, close, expired, up
   const [choices, setChoices] = useState<Record<string, number>>({});
   const [editing, setEditing] = useState<{ id: string; ids: string[] }>();
   const [preview, setPreview] = useState('');
+  const [checking, setChecking] = useState('');
   const lock = useRef<AbortController | null>(null);
   useEffect(() => () => lock.current?.abort(), []);
   const index = participantIndex(people, links);
@@ -42,6 +44,7 @@ export function SyncScreen({ records, people, links, session, close, expired, up
       }, setStage, controller.signal);
       if (controller.signal.aborted) return;
       update(saved);
+      setChecking(record.id);
       setStage('一覧を更新中');
       await reload();
     } catch (error) {
@@ -93,6 +96,8 @@ export function SyncScreen({ records, people, links, session, close, expired, up
         const guestIds = picking ? editing.ids.map(Number) : previous;
         const ready = picking || (!canReselect && (!!sync || guestIds.length === guests.length));
         const original = sync?.meetings.find(row => row.localId === 0);
+        const photoId = item.photoUploaded && item.photo ? item.serverCardId : undefined;
+        const audioId = item.audio.length && done ? original?.serverId : undefined;
         return <View style={styles.panel}>
           <Text style={styles.body}>{conversationDate(item.capturedAt)}</Text>
           <Text style={styles.name}>{item.cardInfo?.name || item.cardInfo?.email || (item.photo ? '氏名未登録' : '名刺なしの会話')}</Text>
@@ -110,6 +115,18 @@ export function SyncScreen({ records, people, links, session, close, expired, up
           {preview === id && !!item.audio.length && <Recordings session={session} expired={expired}
             clips={item.audio.map(clip => ({ uri: savedMediaUri(session.accountKey, item, clip.file), durationMillis: clip.durationMillis }))} />}
           <Text accessibilityLiveRegion="polite" style={[styles.link, status === '送信失敗' && styles.error]}>{status}</Text>
+          {!!(photoId || audioId) && <>
+            <Pressable accessibilityRole="button" accessibilityState={{ expanded: checking === id }}
+              style={styles.back} onPress={() => setChecking(checking === id ? '' : id)}>
+              <Text style={styles.link}>{checking === id ? 'AI処理を閉じる' : 'AI処理を確認'}</Text>
+            </Pressable>
+            {checking === id && !!photoId && <AiProgress session={session} expired={expired}
+              target={{ kind: 'ocr', id: photoId }} />}
+            {checking === id && !!audioId && <AiProgress session={session} expired={expired}
+              target={{ kind: 'conversation', id: audioId }} />}
+          </>}
+          {!done && (item.audio.length > 0 || (!!item.photo && !photoId)) &&
+            <Text style={styles.body}>未送信の写真・録音はクラウドへの保存後にAI処理を確認できます。</Text>}
           {done && !item.serverCardId && !sync.guestIds.length && <Text style={styles.body}>「未割当」から確認できます。割当後は参加者の名刺を開いてください。</Text>}
           {!sync && !picking && guests.map(({ key, name, cards, checked, unavailable }) =>
             <View key={key}>

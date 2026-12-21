@@ -57,7 +57,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     return { remove: () => stateListeners.delete(fn) };
   }} };
   const players = [], files = [], reads = [];
-  let delayTranscript, delayAudio, invalidCard = false;
+  let delayTranscript, delayAudio, invalidCard = false, aiComplete = false;
   const audio = {
     setAudioModeAsync: async () => {},
     createAudioPlayer(uri) {
@@ -211,6 +211,14 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
         '9,過去の氏名,以前の会社,,,,,,2026-11-01 17:00,選択していない会話\r\n',
         {status:exportStatus,headers:{'Content-Type':'text/csv; charset=utf-8'}});
     }
+    if (pathname.endsWith('/processing')) {
+      const steps = Object.fromEntries(['transcription','summary','pain_points','classification']
+        .map(key => [key, {status:'skipped',attempt:0,retryable:false}]));
+      if (aiComplete) {
+        steps.transcription = steps.summary = {status:'done',attempt:1,retryable:false};
+      }
+      return reply(200, {conversation_id:Number(pathname.split('/')[2]),steps});
+    }
     if (pathname.startsWith('/conversations/') && !options.method) {
       reads.push({url, signal: options.signal});
       if (pathname === '/conversations/21/audio') {
@@ -219,9 +227,13 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       }
       if (delayTranscript) await delayTranscript;
       const id = Number(pathname.split('/').pop());
+      if (aiComplete && id === 21) return reply(200,{...conversations[0],summary:'完了した要約33',transcript:'確定した原文33'});
       return reply(200, {id, card_id:invalidCard ? 3 : 4, transcript:id === 21 ? '展示会の原文' : null});
     }
     if (pathname === '/users/me') return rejectMe ? reply(401) : reply(200, {id: who === 'a' ? 1 : 2, email: who + '@example.test'});
+    if (pathname === '/cards/2/ocr') {
+      return reply(200,{status:'done',draft:{name:'候補の氏名',company:'候補の会社'}});
+    }
     if (pathname === '/cards/2') {
       if (options.method === 'PATCH') {
         const changes = JSON.parse(options.body);
@@ -369,7 +381,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
         scopeReads.push(key);
         return {records: [
           {id: 'local', lastMetOn: '2026-12-10', note: key.endsWith('-1') ? 'Aの記録' : 'Bの記録'},
-          {id: 'linked', serverCardId: 2, lastMetOn: '2026-12-10', cardInfo: {name: '確定済み', company: ''},
+          {id: 'linked', serverCardId: 2, photo:'sample.jpg', photoUploaded:true, lastMetOn: '2026-12-10', cardInfo: {name: '確定済み', company: ''},
             note: missingLinked ? '残した端末メモ' : undefined},
           ...(key.endsWith('-1') ? [{id: 'second', personId: 'server-4', lastMetOn: '2026-12-14', note: '再会のメモ',
             audio: ['one.m4a','two.m4a'].map(file => ({file,durationMillis:6000})),
@@ -379,7 +391,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
-      return load(relative + (/AccountGate|CardDetailScreen|CardFilterScreen|MailDraftScreen|PersonLinkScreen|ParticipantPicker|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|ConversationTags|NextActions|Recordings|ExportScreen|ServerCardDeletion|SyncScreen/.test(name) ? '.tsx' : '.ts'));
+      return load(relative + (/AccountGate|CardDetailScreen|CardFilterScreen|MailDraftScreen|PersonLinkScreen|ParticipantPicker|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|ConversationTags|NextActions|Recordings|ExportScreen|ServerCardDeletion|SyncScreen|AiProgress/.test(name) ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
       URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});
@@ -1097,6 +1109,18 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     assert(!files.at(-1).exists && players.at(-1).released && !players.at(-1).playing);
     await press('展示会');
   });
+  await t.test('AI completion updates the summary and already open transcript only on their meeting', async () => {
+    await press('文字起こし原文');
+    assert(hasText('展示会の原文'));
+    aiComplete = true;
+    await press('状態を更新');
+    assert(hasText('完了した要約33') && hasText('確定した原文33'));
+    await press('他の要約');
+    assert(!hasText('完了した要約33') && !hasText('確定した原文33'));
+    aiComplete = false;
+    await press('開く');
+    await press('開く');
+  });
   await t.test('industry changes only the selected server card, supports cancel, retry and clearing', async () => {
     assert(hasText('製造'));
     await press('業界を変更');
@@ -1265,6 +1289,12 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     }
     await openRow(cards().find(c => c.id === 'linked'));
     assert(hasText('まだ会話がありません。'));
+    const beforeReview = edits.length;
+    await press('空欄に反映して確認');
+    assert.equal(input('氏名').value,'確定済み');
+    assert.equal(input('会社名').value,'候補の会社');
+    await press('キャンセル');
+    assert.equal(edits.length,beforeReview);
     await press('その他の操作');
     assert(!hasText('フォローメールの下書き'));
     await press('文字起こし原文');

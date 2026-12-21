@@ -58,7 +58,9 @@ export function ConversationDetails({ card, meeting, notes, session, expired, sa
     ? serverId : undefined;
   return <View>
     <Section title="文字起こし原文">
-      {serverId && card.serverCardId
+      {serverId && meeting?.transcript !== undefined
+        ? <Text selectable style={styles.body}>{meeting.transcript?.trim() || '文字起こしは未生成です。'}</Text>
+        : serverId && card.serverCardId
         ? <Transcript session={session} expired={expired} cardId={card.serverCardId} id={serverId} />
         : <Text style={styles.body}>文字起こしは未生成です。</Text>}
     </Section>
