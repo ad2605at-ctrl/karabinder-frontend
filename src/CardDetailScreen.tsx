@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { participantLabel, ParticipantPicker, serverOptions } from './ParticipantPicker';
+import { DeleteConfirmation } from './ServerCardDeletion';
 import type { Person } from './people';
 import type { ContactCard } from './sampleCards';
 import { addServerConversation, ApiError, loadCardHistory, readParticipants, saveServerEdit, Unauthorized,
@@ -155,11 +156,14 @@ function ConversationHistory({ items, selected, select, add, saving, children }:
 
 export function CardDetailScreen({ card: personCard, onBack, session, expired, saveLocalIndustry,
   saveLocalEdit, reflectServerInfo, addLocalConversation, reflectHistory, reflectTags, reflectParticipants,
-  initialCardId, initialMeetingId, personActions, onUpdateParticipants, onDelete, actionManager, fromPending }: AccountProps & {
+  initialCardId, initialMeetingId, personActions, onUpdateParticipants, onDelete, onServerDeleted, reload,
+  actionManager, fromPending }: AccountProps & {
   actionManager?: ActionManager; fromPending: boolean;
   personActions: PersonActions;
   onUpdateParticipants: (id: string, ids: string[]) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onServerDeleted: (card: ContactCard) => Promise<void>;
+  reload: (message: string) => void;
   initialCardId?: ContactCard['id']; initialMeetingId?: number;
   addLocalConversation: (id: string, value: NewConversation) => Promise<number>;
   reflectHistory: (id: number, detail: CardHistory) => void;
@@ -179,7 +183,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
   const info = history.detail?.info;
   const card = info ? { ...selected, ...info, jobTitle: info.job_title } : selected;
   const [saving, setSaving] = useState(false);
-  const [mode, setMode] = useState<'detail' | 'edit' | 'add' | 'mail' | 'person'>('detail');
+  const [mode, setMode] = useState<'detail' | 'edit' | 'add' | 'mail' | 'person' | 'delete'>('detail');
   const [notice, setNotice] = useState('');
   const [meetingId, setMeetingId] = useState(initialMeetingId);
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -194,6 +198,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
   const options = serverOptions(people);
   const record = card.record;
   const ownsCard = record && !card.shared && !record.serverCardId;
+  const canDeleteServer = !!card.serverCardId && !card.shared && !card.isDraft && !card.isSample && !!history.detail;
   const owner = record && !record.conversationOnly
     ? people.find(person => person.id === card.ownerId) : undefined;
   const nameFor = (person: Person) => {
@@ -427,7 +432,10 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
                   <ParticipantPicker people={people} primaryId={owner?.id} primaryName={owner && nameFor(owner)}
                     selected={ids} onChange={setIds} disabled={saving} />}
               </ScrollView>
-            </> : mode === 'person' ? <PersonLinkScreen key={card.id} card={card} currentId={String(personCard.id)}
+            </> : mode === 'delete' && canDeleteServer ? <DeleteConfirmation key={card.id} card={card}
+              items={items} session={session} expired={expired} saving={saving} setSaving={setSaving}
+              close={cancel} done={onServerDeleted} reload={reload} />
+            : mode === 'person' ? <PersonLinkScreen key={card.id} card={card} currentId={String(personCard.id)}
               actions={personActions} saving={saving} setSaving={setSaving} cancel={cancel} expired={expired} />
             : mode === 'mail' && meeting ? <MailDraftScreen key={card.id + ':' + meeting.id}
               session={session} expired={expired} card={card} meeting={meeting} close={cancel} />
@@ -557,6 +565,10 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
                   <Text selectable style={styles.body}>{card.phone?.trim() || '未登録'}</Text>
                 </View>
               )}
+              {canDeleteServer && <Pressable accessibilityRole="button" disabled={saving}
+                onPress={() => setMode('delete')} style={styles.sectionButton}>
+                <Text style={styles.deleteLabel}>サーバーの名刺を削除</Text>
+              </Pressable>}
               {ownsCard && (
                 <View>
                   {!!deleteError && <Text accessibilityRole="alert">{deleteError}</Text>}
