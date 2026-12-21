@@ -27,6 +27,7 @@ function setup(t) {
     }
   }
   class File extends Entry {
+    get size() { return fs.statSync(this.uri).size; }
     async copy(to) {
       if (failAt === to.name) throw Error('Simulated copy failure');
       fs.copyFileSync(this.uri, to.uri);
@@ -56,6 +57,25 @@ function setup(t) {
     vm.runInNewContext(js, { exports: output, require: name => name === './cardInfo' ? info :
       name === './conversations' ? conversations : ({ Directory, File, Paths: { document: base } }) });
     return {
+      syncClient(request) {
+        const modules = new Map([
+          ['./records', output], ['./cardInfo',info], ['./conversations',conversations],
+          ['expo-file-system',{File}], ['expo-crypto',require('node:crypto')],
+          ['./session',{ request, bearer: token => ({Authorization:'Bearer '+token}), personIdOf: card=>card.person_id }],
+        ]);
+        function resolve(name) {
+          if (modules.has(name)) return modules.get(name);
+          const exports = {};
+          const code = fs.readFileSync(path.join(__dirname,'../src/',name+'.ts'),'utf8');
+          vm.runInNewContext(ts.transpileModule(code,{compilerOptions:{module:ts.ModuleKind.CommonJS,
+            target:ts.ScriptTarget.ES2022}}).outputText, {exports,require:resolve,AbortController,
+            FormData:class extends Map {append(key,value) {this.set(key,value);}}});
+          modules.set(name,exports);
+          return exports;
+        }
+        return (id,guests=[])=>resolve('./cloudSync').syncRecord({accountKey,token:'test'},id,{guestIds:guests},()=>{});
+      },
+      saveProgress: record => output.saveSyncProgress(accountKey,record),
       updateParticipants: (...args) => output.updateParticipants(accountKey, ...args),
       deleteCard: id => output.deleteCard(accountKey, id),
       detachServerCard: (...args) => output.detachServerCard(accountKey, ...args),
@@ -83,6 +103,103 @@ function setup(t) {
 }
 
 const date = new Date(2026, 11, 7, 23, 59);
+test('sync survives restart after lost replies to every POST and reuses only that operation’s key',async t=>{
+  const {store,load,photo,clips}=setup(t);
+  const info={name:'同期',company:'会社',job_title:'',email:'',phone:''};
+  await store.saveRecord('sync',date,photo,[...clips,...clips],'メモ',info,undefined,undefined,['guest']);
+  await store.updateLocalRecord('sync',{kind:'conversation',value:{met_at:date.toISOString(),summary:'面談',event_name:null}});
+  const seen=new Map(), calls=[];
+  async function request(url,{headers,body,method}) {
+    assert.equal(method,'POST');
+    assert.equal(headers.Authorization,'Bearer test');
+    const key=headers['Idempotency-Key'];
+    assert.match(key,/^[0-9a-f-]{36}$/);
+    const data=typeof body==='string'?JSON.parse(body):[...body.entries()].map(([k,v])=>[k,v.uri||v]);
+    calls.push(url);
+    if (!seen.has(key)) {
+      seen.set(key,[url,data]);
+      throw Error('lost response');
+    }
+    assert.deepEqual(seen.get(key),[url,data]);
+    if (url==='/cards') return {id:9,person_id:17};
+    if (url==='/cards/9/image') {
+      assert.equal(fs.readFileSync(body.get('file').uri,'utf8'),'synthetic-photo');
+      return {id:9,image_url:'/cards/9/image'};
+    }
+    if (url==='/conversations') {
+      assert.deepEqual(data.participant_card_ids,data.recording_count?[9,7]:[9]);
+      assert.equal(data.note,data.recording_count?'メモ':null);
+      return {...data,id:data.recording_count?22:23};
+    }
+    assert.equal(url,'/conversations/22/recordings');
+    const position=Number(body.get('position'));
+    assert.equal(body.get('file').name,'audio-'+(position-1)+'.m4a');
+    return {id:position+10,position,audio_url:url+'/'+(position+10)};
+  }
+  for(let i=0;i<6;i++) {
+    await assert.rejects(load().syncClient(request)('sync',i===0?[7]:[8]),/lost response/);
+    const saved=(await load().loadRecords()).records[0];
+    assert.equal(saved.sync.complete,false);
+    assert.equal(saved.sync.guestIds[0],7);
+    assert.equal(saved.audio.length,2);
+    assert.equal(saved.note,'メモ');
+    await assert.rejects(store.updateLocalRecord('sync',{kind:'note',text:'変更'}),/同期/);
+  }
+  await load().syncClient(request)('sync');
+  await load().syncClient(request)('sync');
+  assert.equal(seen.size,6);
+  assert.equal(calls.length,12);
+  const saved=(await load().loadRecords()).records[0];
+  assert(saved.sync.complete && saved.photoUploaded);
+  assert.equal(saved.sync.uploaded,2);
+  assert.equal(saved.serverCardId,9);
+  assert.equal(saved.sync.meetings[0].serverId,22);
+  assert.equal(saved.sync.meetings[1].serverId,23);
+  assert.equal((await load('test-2').loadRecords()).records.length,0);
+});
+
+test('sync never posts before durable checkpoint, blocks concurrent and expired retries',async t=>{
+  const {store,load,fail}=setup(t);
+  await store.saveRecord('note',date,null,[],'未送信');
+  let count=0, release, started;
+  const active=new Promise(resolve=>{started=resolve;});
+  const request=async()=>{count++;started();return new Promise((_,reject)=>{release=()=>reject(Error('offline'));});};
+  const send=store.syncClient(request);
+  fail('move');
+  await assert.rejects(send('note'),/move/);
+  assert.equal(count,0);
+  fail('');
+  const first=send('note');
+  await active;
+  await assert.rejects(send('note'),/送信中/);
+  release();
+  await assert.rejects(first,/offline/);
+  const row=(await load().loadRecords()).records[0];
+  row.sync.startedAt-=31*86400000;
+  await store.saveProgress(row);
+  await assert.rejects(load().syncClient(request)('note'),/30日/);
+  assert.equal(count,1);
+});
+
+test('sync handles standalone notes, OCR without re-upload and rejects a mismatched meeting',async t=>{
+  const {store,load,photo}=setup(t);
+  await store.saveRecord('memo',date,null,[],'名刺なし');
+  await store.saveRecord('ocr',date,photo,[],'会話',undefined,21,undefined,[],true);
+  const calls=[];
+  const send=store.syncClient(async(url,{body})=>{
+    assert.equal(url,'/conversations');
+    const data=JSON.parse(body);
+    calls.push(data.participant_card_ids);
+    return {...data,id:57,participant_card_ids:data.note==='会話'?[90]:[]};
+  });
+  assert((await send('memo')).conversationOnly);
+  await assert.rejects(send('ocr'),/保存先/);
+  assert.deepEqual(calls,[[],[21]]);
+  const {records}=await load().loadRecords();
+  assert.equal(records.find(row=>row.id==='ocr').sync.complete,false);
+  assert.equal(records.find(row=>row.id==='memo').sync.complete,true);
+});
+
 test('confirmed OCR deletion removes only matching card files and retains registration content', async t => {
   const {store,load,photo,clips} = setup(t);
   const info = {name:'テスト',company:'会社',job_title:'',email:'',phone:''};

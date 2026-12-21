@@ -74,7 +74,7 @@ export function ConversationDetails({ card, meeting, notes, session, expired, sa
       {!note && !notes?.length && <Text style={styles.body}>メモはありません。</Text>}
     </Section>
     <Section title="録音">
-      <Recordings session={session} expired={expired} audioId={audioId}
+      <Recordings session={session} expired={expired} audioId={audioId} recordings={meeting?.recordings}
         clips={original ? card.audioClips : undefined} />
     </Section>
     {!card.isSample && <Section title="その他の操作">

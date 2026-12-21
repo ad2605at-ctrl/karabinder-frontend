@@ -5,6 +5,7 @@ import { randomUUID } from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import { fetch } from 'expo/fetch';
 import type { AudioClip } from './records';
+import type { Recording } from './conversations';
 import { apiUrl, bearer, Unauthorized, type Session } from './session';
 
 function removeTemporary(file?: File) {
@@ -12,8 +13,8 @@ function removeTemporary(file?: File) {
 }
 
 // 音声APIはRange非対応。認証付きで取得し、端末のプレーヤーには一時ファイルだけを渡す。
-async function download(session: Session, id: number, signal: AbortSignal) {
-  const response = await fetch(apiUrl() + '/conversations/' + id + '/audio', {
+async function download(session: Session, path: string, signal: AbortSignal) {
+  const response = await fetch(apiUrl() + path, {
     headers: bearer(session.token), signal,
   });
   if (response.status === 401) throw new Unauthorized();
@@ -36,8 +37,8 @@ function duration(seconds: number) {
   return Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
 }
 
-export function Recordings({ session, expired, audioId, clips }: {
-  session: Session; expired: () => void; audioId?: number; clips?: AudioClip[];
+export function Recordings({ session, expired, audioId, clips, recordings }: {
+  session: Session; expired: () => void; audioId?: number; clips?: AudioClip[]; recordings?: Recording[];
 }) {
   const [index, setIndex] = useState<number>();
   const [failed, setFailed] = useState<number>();
@@ -46,6 +47,8 @@ export function Recordings({ session, expired, audioId, clips }: {
   const [length, setLength] = useState(0);
   const player = useRef<AudioPlayer | null>(null);
   const uri = index === undefined ? undefined : clips?.[index]?.uri;
+  const ordered = recordings?.length ? [...recordings].sort((a, b) => a.position - b.position) : undefined;
+  const path = audioId ? '/conversations/' + audioId + '/audio' : index !== undefined ? ordered?.[index]?.audio_url : undefined;
 
   useEffect(() => {
     if (index === undefined) return;
@@ -77,7 +80,7 @@ export function Recordings({ session, expired, audioId, clips }: {
       }
     });
     async function start() {
-      if (audioId) temporary = await download(session, audioId, signal);
+      if (path) temporary = await download(session, path, signal);
       if (signal.aborted) return removeTemporary(temporary);
       const source = temporary?.uri ?? uri;
       if (!source) throw new Error('録音が見つかりません。');
@@ -104,7 +107,7 @@ export function Recordings({ session, expired, audioId, clips }: {
       appState.remove();
       stop();
     };
-  }, [index, uri, audioId, session, expired]);
+  }, [index, uri, path, session, expired]);
 
   function toggle(i: number) {
     if (i === index && player.current) {
@@ -119,7 +122,7 @@ export function Recordings({ session, expired, audioId, clips }: {
     setIndex(i);
   }
 
-  const count = audioId ? 1 : clips?.length ?? 0;
+  const count = audioId ? 1 : ordered?.length ?? clips?.length ?? 0;
   if (!count) return <Text style={styles.label}>録音はありません。</Text>;
   return Array.from({ length: count }, (_, i) => {
     const current = i === index;

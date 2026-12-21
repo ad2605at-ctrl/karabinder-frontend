@@ -35,8 +35,21 @@ test('registration, drafts, candidates, participant changes and deletion', async
     return record;
   }
   let links = new Map();
+  const submissions=[];
+  const api={
+    loadAccountCards:async()=>[], Unauthorized:class extends Error {}, ApiError:class extends Error {},
+    bearer:()=>({}), request:async(path,options)=>{
+      assert.equal(path,'/conversations');
+      const body=JSON.parse(options.body);
+      submissions.push({key:options.headers['Idempotency-Key'],body});
+      if(submissions.length===1) throw Error('offline');
+      return {...body,id:123};
+    },
+  };
   let actions = [];
   const store={
+    syncSource:async(_,id)=>structuredClone(saved.find(row=>row.id===id)),
+    saveSyncProgress:async(_,record)=>{saved=saved.map(row=>row.id===record.id?structuredClone(record):row);},
     async deleteCard(key,id) {
       assert.equal(key,'account-a');
       if (failDelete) throw Error('disk unavailable');
@@ -87,7 +100,7 @@ test('registration, drafts, candidates, participant changes and deletion', async
       if(name==='react/jsx-runtime')return require('react/jsx-runtime');
       if(name==='react-native')return native;
       if(name.endsWith('/AccountGate'))return {AccountGate:({children})=>children({accountKey:'account-a'},()=>{},()=>{})};
-      if(name.endsWith('/session'))return {loadAccountCards:async()=>[]};
+      if(name.endsWith('/session'))return api;
       if(name.endsWith('/cardOcr'))return {};
       if(name==='react-native-safe-area-context')return {SafeAreaProvider:'SafeAreaProvider',SafeAreaView:'SafeAreaView'};
       if(name==='expo-camera')return {CameraView:'CameraView'};
@@ -105,7 +118,7 @@ test('registration, drafts, candidates, participant changes and deletion', async
       target+=fs.existsSync(target+'.tsx')?'.tsx':'.ts';
       return load(target);
     }
-    vm.runInNewContext(js,{exports,require:resolve,console,AbortController});
+    vm.runInNewContext(js,{exports,require:resolve,console,AbortController,FormData,Error,TypeError});
     return exports;
   }
   const repo=path.resolve(__dirname,'..');
@@ -241,6 +254,20 @@ test('registration, drafts, candidates, participant changes and deletion', async
     }
     assert(has('未対応 1件'));
     await row('X'); assert(!has('分離後の会話') && !has('合同会議の資料を共有'));
+    await act(async()=>ui.unmount());
+    saved=[];
+    await act(async()=>{ui=create(React.createElement(App));});
+    await press('＋ 登録');await press('メモ・その他');await input('会話のメモ','同期32');await press('完了');
+    assert.equal(submissions.length,0);
+    await press('同期');assert(has('端末に保存済み'));
+    await press('クラウドに保存');assert(has('送信失敗'));
+    await act(async()=>ui.unmount());
+    await act(async()=>{ui=create(React.createElement(App));});
+    await press('同期');assert(has('送信失敗'));await press('再送');
+    assert.deepEqual(submissions[0],submissions[1]);
+    assert.equal(submissions[1].body.note,'同期32');
+    assert(has('同期済み'));assert(!button('再送')&&!button('クラウドに保存'));
+    await press('戻る');assert(has('名刺一覧'));
     await act(async()=>ui.unmount());
     ui=null;
   } finally {if(ui)await act(async()=>ui.unmount());}

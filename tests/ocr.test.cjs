@@ -133,12 +133,12 @@ test('server OCR links only on confirmation, checks the draft owner and tolerate
   assert.equal(next.saved.length,0);
   await next.press('完了');
   assert.equal(next.calls.length,4);
-  assert.equal(next.saved[0].at(-2),undefined);
+  assert.equal(next.saved[0][8],undefined);
   const separate = await setup(t, [{id:8,person_id:201}], draft, group);
   await separate.press('別人として登録');
   await separate.press('完了');
   assert.deepEqual(separate.calls.map(call=>call.path), ['/cards/8']);
-  assert.equal(separate.saved[0].at(-2),undefined);
+  assert.equal(separate.saved[0][8],undefined);
 });
 
 test('matching OCR requires a decision, resumes the choice and patches only the new card', async t => {
@@ -154,7 +154,7 @@ test('matching OCR requires a decision, resumes the choice and patches only the 
   assert(next.button('追加先に選択済み').props.accessibilityState.checked);
   await next.press('完了');
   assert.deepEqual(next.calls.map(call => call.path), ['/cards/8']);
-  assert.equal(next.saved[0].at(-2), 'server-7');
+  assert.equal(next.saved[0][8], 'server-7');
   assert.equal(JSON.parse(next.calls[0].body).personId, undefined);
 });
 
@@ -166,7 +166,7 @@ test('editing identity invalidates stale choice and namesakes can be saved separ
   assert(!screen.button('追加先に選択済み'));
   await screen.press('別人として登録');
   await screen.press('完了');
-  assert.equal(screen.saved[0].at(-2), 'new-id');
+  assert.equal(screen.saved[0][8], 'new-id');
   assert.equal(screen.calls.length, 0);
 });
 
@@ -181,7 +181,7 @@ test('missing draft target cannot silently relink to a namesake or create a new 
   const next = await setup(t, [], screen.saved[0], people);
   assert(next.button('別人として登録（選択中）').props.accessibilityState.checked);
   await next.press('完了');
-  assert.equal(next.saved[0].at(-2), 'draft');
+  assert.equal(next.saved[0][8], 'draft');
 });
 
 test('industry survives OCR and draft resumption, and can be cleared before confirmation', async t => {
@@ -270,6 +270,7 @@ test('rejected photo can be kept locally while manually entered fields are saved
   assert.equal(screen.calls.filter(call => call.path.endsWith('/image')).length, 1);
   assert.equal(screen.calls.at(-1).method, 'PATCH');
   assert.equal(screen.saved[0][3], 'file:///card.jpg');
+  assert.equal(screen.saved[0][10], false);
 });
 
 test('cancelling pending OCR releases the form and keeps typed values', async t => {

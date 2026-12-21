@@ -132,8 +132,9 @@ export function UnassignedConversations({ session, expired, close, people, local
         {!!item.event_name && <Text style={styles.heading}>{item.event_name}</Text>}
         {!!item.summary && <Text style={styles.body}>{item.summary}</Text>}
         {!!item.note && <Text style={styles.body}>{item.note}</Text>}
-        {item.audio_url === '/conversations/' + item.id + '/audio' &&
-          <Recordings session={session} expired={expired} audioId={item.id} />}
+        {!!item.recordings?.length ? <Recordings session={session} expired={expired} recordings={item.recordings} />
+          : item.audio_url === '/conversations/' + item.id + '/audio' &&
+            <Recordings session={session} expired={expired} audioId={item.id} />}
         <Pressable accessibilityRole="button" disabled={saving || !!error} style={styles.link} onPress={() => {
           setNotice(''); setIds([]); setActive(active === item.id ? undefined : item.id);
         }}><Text style={styles.linkText}>{active === item.id ? 'キャンセル' : '参加者を割り当てる'}</Text></Pressable>

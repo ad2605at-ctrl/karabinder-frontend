@@ -266,8 +266,10 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
   const [photoFailed, setPhotoFailed] = useState(false);
   const items = [...(history.detail?.conversations ?? card.conversations ?? [])];
   // ID 0 は端末の登録時の記録。従来のメモ・録音・要約を追加分と区別する。
-  if (card.summary || card.note || card.audioClips?.length || card.participantIds?.length ||
-      actionManager?.items.some(item => item.cardKey === actionCardKey(card, 0) && item.meetingId === 0)) {
+  const synced = record?.sync?.complete;
+  if ((!synced && (card.summary || card.note || card.audioClips?.length || card.participantIds?.length)) ||
+      (!record?.sync?.meetings.some(task => task.localId === 0 && task.serverId) &&
+       actionManager?.items.some(item => item.cardKey === actionCardKey(card, 0) && item.meetingId === 0))) {
     const original = new Date(card.capturedAt ?? card.lastMetOn + 'T00:00:00');
     original.setSeconds(0, 0);
     items.push({ id: 0, met_at: original.toISOString(),
@@ -376,14 +378,14 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
       if (!card.localRecordId) throw new Error('端末に記録がありません。');
       await saveLocalEdit(card.localRecordId, edit);
     }
-    if (edit.kind === 'summary') setMeetingId(edit.id ?? 0);
+    if (edit.kind === 'summary' || (edit.kind === 'note' && edit.conversation)) setMeetingId(edit.id ?? 0);
     if (edit.kind === 'note' && edit.id === undefined) setMeetingId(0);
     setNotice('変更を保存しました');
     setMode('detail');
   }
   const cancel = () => setMode('detail');
   const registration = !meeting || meeting.id === 0;
-  const participantControls = record && registration && (
+  const participantControls = record && !record.sync && registration && (
     <View style={styles.summary}>
       <Text accessibilityRole="header" style={styles.sectionTitle}>会話の参加者</Text>
       <Text style={styles.secondary}>登録時の参加者はこの端末に保存されます。</Text>
