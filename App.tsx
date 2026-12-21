@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FlatList, Image, Pressable, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { CardOutlines, colors, Icon } from './src/Design';
 import { randomUUID } from 'expo-crypto';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
@@ -59,21 +60,25 @@ function CardRow({ card, excerpt, onPress }: { card: ContactCard; excerpt?: stri
     >
       <View style={styles.details}>
         <View style={styles.rowHeader}>
+          <Text style={styles.name} numberOfLines={2}>{name}</Text>
           {card.isDraft && <Text style={styles.draftBadge}>下書き</Text>}
-          <Text style={styles.date}>{card.dateLabel && card.dateLabel + '　'}{day}</Text>
         </View>
-        <Text style={styles.name}>{name}</Text>
         <Text numberOfLines={2} style={styles.company}>
           {card.isDraft && card.record?.conversationOnly ? card.note?.trim() || '録音あり' : company}
         </Text>
+        <View style={styles.rowHeader}>
+          <Icon name="date" size={15} color={colors.dim} />
+          <Text style={styles.date}>{card.dateLabel && card.dateLabel + '　'}{day}</Text>
+        </View>
         {count > 1 && <Text style={styles.date}>名刺・会話の履歴 {count}件</Text>}
         {!!card.record && !card.isDraft && !card.shared && <Text style={styles.date}>{syncLabel(card.record)}</Text>}
         {!!excerpt && <Text numberOfLines={3} style={styles.excerpt}>{excerpt}</Text>}
       </View>
-      {card.thumbnail && (
+      {card.thumbnail && !card.isDraft && (
         <Image accessible={false} source={card.thumbnail} resizeMode="contain" style={styles.thumbnail} />
       )}
       {card.isDraft && <Text style={styles.resume}>再開</Text>}
+      {(card.isDraft || !card.thumbnail) && <Icon name="next" size={17} />}
     </Pressable>
   );
 }
@@ -88,6 +93,9 @@ function AccountList({ session, signOut, expired }: {
   session: Session; signOut: () => void; expired: () => void;
 }) {
   const list = useRef<FlatList<ContactCard>>(null);
+  const [menu, setMenu] = useState<'account' | 'more'>();
+  const [draftsOnly, setDraftsOnly] = useState(false);
+  const [oldest, setOldest] = useState(false);
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [activeDraft, setActiveDraft] = useState<SavedRecord | undefined>();
@@ -182,7 +190,8 @@ function AccountList({ session, signOut, expired }: {
   });
   const completed = [...personCards, ...sampleCards]
     .sort((a, b) => b.lastMetOn.localeCompare(a.lastMetOn));
-  const cards = [...localCards.filter(card => card.isDraft), ...completed];
+  const drafts = localCards.filter(card => card.isDraft);
+  const cards = draftsOnly ? drafts : [...drafts, ...completed];
   function refreshAfterDelete(message: string) {
     refreshParticipants.current = false;
     setSelected(undefined);
@@ -208,12 +217,19 @@ function AccountList({ session, signOut, expired }: {
     refreshAfterDelete(message);
   }
   const individual = completed.flatMap(person => person.history?.filter(card => !card.shared) ?? []);
-  const results = filterPeople(cards, query, applied, search.hits);
-  const visible = results.map(({ person, matches }) => {
+  // 通常は人物の最終面談日、絞り込み時は条件に一致した日を表示と並び替えに共用する。
+  const results = filterPeople(cards, query, applied, search.hits).map(({ person, matches }) => {
     const { card, day, hit } = matches[0];
-    if (!applied || (hit && hit.rank >= 0 && !hit.day)) return person;
-    return { ...card, id: person.id, history: person.history, lastMetOn: day, dateLabel: '一致した日' };
+    const display = !applied || (hit && hit.rank >= 0 && !hit.day) ? person
+      : { ...card, id: person.id, history: person.history, lastMetOn: day, dateLabel: '一致した日' };
+    return { display, matches };
   });
+  // 検索時は関連度順を維持し、一覧では下書きを先頭に固定する。
+  if (oldest && !query.trim()) {
+    results.sort((a, b) => Number(!!b.display.isDraft) - Number(!!a.display.isDraft)
+      || a.display.lastMetOn.localeCompare(b.display.lastMetOn));
+  }
+  const visible = results.map(row => row.display);
   const hasConversation = results.some(row => row.matches.some(match => match.hit));
   const selectedCard = completed.find(card => card.id === selected?.id);
   const pending = pendingActions(actions, completed);
@@ -249,6 +265,7 @@ function AccountList({ session, signOut, expired }: {
     list.current?.scrollToOffset({ offset: 0, animated: false });
   }
   function applyFilter(value?: AppliedFilter) {
+    setDraftsOnly(false);
     if (!needDates && (value?.filter.from || value?.filter.to) && (search.hits || search.busy)) {
       search.change(query);
       void search.submit(true);
@@ -335,6 +352,7 @@ function AccountList({ session, signOut, expired }: {
         setServerCards(cards => [confirmed, ...cards.filter(item => item.serverCardId !== record.serverCardId)]);
       }
       setRecords(current => [record, ...current.filter(item => item.id !== record.id)]);
+      if (!record.status) setDraftsOnly(false);
       if (record.status === 'draft') {
         if (record.serverCardId) void reloadRecords();
         search.change('');
@@ -347,11 +365,19 @@ function AccountList({ session, signOut, expired }: {
     setActiveDraft(undefined);
   };
 
+  const directory = !showTeam && !showSync && !showUnassigned && !showPending;
+  function resetList(onlyDrafts: boolean) {
+    search.change('');
+    setApplied(undefined);
+    setDraftsOnly(onlyDrafts);
+    setNotice('');
+    list.current?.scrollToOffset({ offset: 0, animated: false });
+  }
   return (
     <>
-      <SafeAreaView style={styles.screen}>
-        <StatusBar barStyle="dark-content" />
-        <View style={styles.page}>
+      <SafeAreaView style={[styles.screen, directory && { backgroundColor: colors.hero }]} edges={directory ? ['top', 'left', 'right'] : undefined}>
+        <StatusBar barStyle={directory && !selectedCard && !registrationOpen && !filterOpen && !exportOpen ? 'light-content' : 'dark-content'} />
+        <View style={[styles.page, directory && styles.directory]}>
           {showTeam ? <TeamScreen session={session} expired={expired} close={() => setShowTeam(false)} />
           : showSync ? <SyncScreen records={localCards.flatMap(card => card.record ? [card.record] : [])} people={people} links={personLinks}
             session={session} expired={expired} reload={reloadRecords}
@@ -369,48 +395,58 @@ function AccountList({ session, signOut, expired }: {
             close={() => { setShowUnassigned(false); void reloadRecords(); }} />
           : showPending ? !selectedCard && <PendingActions rows={pending} manager={manager}
             close={() => setShowPending(false)} open={target => setSelected(target)} /> : <>
-          <View style={styles.account}>
-            <Text numberOfLines={2} style={styles.accountEmail}>{session.email}</Text>
-            <Pressable accessibilityRole="button" style={styles.retry} onPress={() => { setNotice(''); setShowTeam(true); }}>
-              <Text style={styles.exportLabel}>社内共有</Text>
-            </Pressable>
-            <Pressable accessibilityRole="button" onPress={signOut} style={styles.retry}><Text>サインアウト</Text></Pressable>
+          <View style={styles.hero}>
+            <CardOutlines />
+            <View style={styles.titleRow}>
+              <Text accessibilityRole="header" style={styles.title}>名刺一覧</Text>
+              <Text style={styles.count}>{visible.length}件</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="アカウント" style={styles.round} onPress={() => setMenu('account')}>
+                <Icon name="user" color="#fff" />
+              </Pressable>
+            </View>
+            <View style={styles.searchRow}>
+              <View style={styles.searchBox}>
+                <Icon name="search" color={colors.dim} />
+                <TextInput
+                  accessibilityLabel="氏名・会社名・会話で検索"
+                  placeholder="氏名・会社名・会話で検索"
+                  placeholderTextColor="#4f655a"
+                  value={query}
+                  onChangeText={value => {
+                    search.change(value);
+                    setNotice('');
+                    list.current?.scrollToOffset({ offset: 0, animated: false });
+                  }}
+                  onSubmitEditing={() => { if (!draftsOnly) search.submit(); }}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  returnKeyType="search"
+                  clearButtonMode="while-editing"
+                  style={styles.search}
+                />
+              </View>
+              <Pressable accessibilityRole="button" accessibilityLabel="絞込" accessibilityState={{ selected: !!applied }}
+                disabled={loading} onPress={() => setFilterOpen(true)} style={[styles.filterButton, !!applied && styles.filtered]}>
+                <Icon name="filter" color={applied ? colors.ink : '#fff'} />
+              </Pressable>
+            </View>
           </View>
-          <View style={styles.titleRow}>
-            <Text accessibilityRole="header" style={styles.title}>名刺一覧</Text>
-            <Pressable accessibilityRole="button" disabled={loading} style={styles.retry}
+          <View style={styles.tools}>
+            <Pressable accessibilityRole="button" accessibilityState={{ selected: draftsOnly }} disabled={loading}
+              style={[styles.tool, draftsOnly && styles.active]} onPress={() => resetList(!draftsOnly)}>
+              <Icon name="draft" size={17} color={draftsOnly ? '#fff' : colors.green} />
+              <Text style={[styles.exportLabel, draftsOnly && styles.light]}>下書き {drafts.length}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" disabled={loading} style={styles.tool}
               onPress={() => { setNotice(''); setShowUnassigned(true); }}>
-              <Text style={styles.exportLabel}>未割当</Text>
+              <Icon name="inbox" size={17} /><Text style={styles.exportLabel}>未割当</Text>
             </Pressable>
-            <Pressable accessibilityRole="button" disabled={loading || actionError} style={styles.exportButton}
-              onPress={() => { setNotice(''); setShowPending(true); }}>
-              <Text style={styles.exportLabel}>{actionError ? '未対応 —' : '未対応 ' + pending.length + '件'}</Text>
-            </Pressable>
-          </View>
-          <View style={styles.searchRow}>
-            <TextInput
-              accessibilityLabel="氏名・会社名・会話で検索"
-              placeholder="氏名・会社名・会話で検索"
-              placeholderTextColor="#4f655a"
-              value={query}
-              onChangeText={value => {
-                search.change(value);
-                setNotice('');
-                list.current?.scrollToOffset({ offset: 0, animated: false });
-              }}
-              onSubmitEditing={() => search.submit()}
-              autoCapitalize="none"
-              autoCorrect={false}
-              returnKeyType="search"
-              clearButtonMode="while-editing"
-              style={styles.search}
-            />
-            <Pressable accessibilityRole="button" accessibilityState={{ selected: !!applied }}
-              disabled={loading} onPress={() => setFilterOpen(true)} style={styles.filterButton}>
-              <Text style={styles.exportLabel}>絞込</Text>
+            <Pressable accessibilityRole="button" disabled={loading} style={styles.tool}
+              onPress={() => { setNotice(''); setShowSync(true); }}>
+              <Icon name="sync" size={17} /><Text style={styles.exportLabel}>同期</Text>
             </Pressable>
           </View>
-          {!!query.trim() && <>
+          {!!query.trim() && !draftsOnly && <>
             <View style={styles.searchRow}>
               <Text accessibilityLiveRegion="polite" style={styles.criteria}>
                 {search.busy ? '会話を検索中…' : search.hits ? '会話を含む検索結果　' + visible.length + '件'
@@ -432,7 +468,7 @@ function AccountList({ session, signOut, expired }: {
             </Pressable>
           </View>}
           {loading && <Text>読み込み中…</Text>}
-          {notice !== '' && <Text accessibilityLiveRegion="polite">{notice}</Text>}
+          {notice !== '' && <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>}
           {(loadError !== '' || actionError) && (
             <View>
               {!!loadError && <Text accessibilityRole="alert">{loadError}</Text>}
@@ -442,9 +478,20 @@ function AccountList({ session, signOut, expired }: {
               </Pressable>
             </View>
           )}
+          <View style={styles.listHeader}>
+            <Text style={styles.date}>{draftsOnly ? '下書き' : query.trim() || applied ? '検索結果' : 'すべての名刺'}</Text>
+            {query.trim() ? <Text style={styles.date}>関連度順</Text> :
+              <Pressable accessibilityRole="button" style={styles.retry} onPress={() => {
+                setOldest(value => !value);
+                list.current?.scrollToOffset({ offset: 0, animated: false });
+              }}>
+                <Text style={styles.date}>{oldest ? '古い順' : '新しい順'}</Text><Icon name="sort" size={16} />
+              </Pressable>}
+          </View>
           <FlatList
             ref={list}
             data={visible}
+            keyboardDismissMode="on-drag"
             keyboardShouldPersistTaps="handled"
             keyExtractor={(card) => String(card.id)}
             renderItem={({ item, index }) => {
@@ -465,30 +512,62 @@ function AccountList({ session, signOut, expired }: {
             }}
             ListEmptyComponent={loading || search.busy || search.error ? undefined : (
               <Text accessibilityLiveRegion="polite" style={styles.empty}>
-                {applied ? '条件に一致する名刺がありません' :
+                {draftsOnly ? (query.trim() ? '一致する下書きがありません' : '下書きはありません') :
+                  applied ? '条件に一致する名刺がありません' :
                   query.trim() && !search.hits ? '端末に一致する記録がありません。「会話を検索」でサーバーの要約や課題も探せます。' :
                   cards.length ? '一致する名刺がありません' : '登録された名刺はまだありません'}
               </Text>
             )}
           />
-          <View style={styles.footer}>
-            <Pressable accessibilityRole="button" disabled={loading} style={styles.retry}
-              onPress={() => { setNotice(''); setShowSync(true); }}>
-              <Text style={styles.exportLabel}>同期</Text>
+          <SafeAreaView edges={['bottom']} style={styles.footer}>
+            <Pressable accessibilityRole="button" style={styles.nav} onPress={() => resetList(false)}>
+              <Icon name="card" size={23} /><Text style={styles.navText}>名刺</Text>
             </Pressable>
-            <Pressable accessibilityRole="button" disabled={loading} style={styles.exportButton}
-              onPress={() => { setNotice(''); setExportOpen(true); }}>
-              <Text style={styles.exportLabel}>CSV出力</Text>
+            <Pressable accessibilityRole="button" disabled={loading || actionError} style={styles.nav}
+              accessibilityLabel={actionError ? '未対応 —' : '未対応 ' + pending.length + '件'}
+              onPress={() => { setNotice(''); setShowPending(true); }}>
+              <View>
+                <Icon name="check" size={23} color={colors.dim} />
+                {(pending.length > 0 || actionError) && <Text style={styles.badge}>{actionError ? '!' : pending.length}</Text>}
+              </View>
+              <Text style={styles.navText}>未対応</Text>
             </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              disabled={loading}
+            <Pressable accessibilityRole="button" accessibilityLabel="＋ 登録" disabled={loading}
               onPress={() => { setNotice(''); setRegistrationOpen(true); }}
-              style={({ pressed }) => [styles.registerButton, pressed && styles.registerPressed]}
-            >
-              <Text style={styles.registerLabel}>＋ 登録</Text>
+              style={({ pressed }) => [styles.registerButton, pressed && styles.pressed]}>
+              <Icon name="plus" color="#fff" size={26} />
             </Pressable>
-          </View>
+            <Pressable accessibilityRole="button" style={styles.nav} onPress={() => { setNotice(''); setShowTeam(true); }}>
+              <Icon name="team" size={23} color={colors.dim} /><Text style={styles.navText}>社内共有</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" style={styles.nav} onPress={() => setMenu('more')}>
+              <Icon name="more" size={23} color={colors.dim} /><Text style={styles.navText}>その他</Text>
+            </Pressable>
+          </SafeAreaView>
+          {menu && <View style={styles.overlay} accessibilityViewIsModal onAccessibilityEscape={() => setMenu(undefined)}>
+            <Pressable style={StyleSheet.absoluteFill} accessible={false} onPress={() => setMenu(undefined)} />
+            <SafeAreaView edges={['bottom']} style={styles.sheet}>
+              <View style={styles.listHeader}>
+                <Text accessibilityRole="header" style={styles.name}>{menu === 'account' ? 'アカウント' : 'その他'}</Text>
+                <Pressable accessibilityRole="button" accessibilityLabel="閉じる" style={styles.round} onPress={() => setMenu(undefined)}>
+                  <Icon name="close" />
+                </Pressable>
+              </View>
+              {menu === 'account' ? <>
+                <Text selectable style={styles.company}>{session.email}</Text>
+                <Pressable accessibilityRole="button" onPress={signOut} style={styles.retry}><Text>サインアウト</Text></Pressable>
+              </> : <>
+                <Pressable accessibilityRole="button" style={styles.retry} onPress={() => setMenu('account')}>
+                  <Icon name="user" /><Text style={styles.company}>アカウント</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" disabled={loading || draftsOnly} style={styles.retry}
+                  onPress={() => { setMenu(undefined); setNotice(''); setExportOpen(true); }}>
+                  <Icon name="export" /><Text style={styles.company}>CSV出力</Text>
+                </Pressable>
+                {draftsOnly && <Text style={styles.date}>CSV出力は下書きの絞り込みを解除してから利用できます。</Text>}
+              </>}
+            </SafeAreaView>
+          </View>}
           </>}
         </View>
       </SafeAreaView>
@@ -542,112 +621,53 @@ function AccountList({ session, signOut, expired }: {
 }
 
 const styles = StyleSheet.create({
-  account: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  accountEmail: { flex: 1, color: '#4f655a' },
-  retry: { minHeight: 44, justifyContent: 'center' },
-  screen: {
-    flex: 1,
-    backgroundColor: '#f8f7f1',
-  },
-  page: {
-    flex: 1,
-    width: '100%',
-    maxWidth: 640,
-    alignSelf: 'center',
-    paddingHorizontal: 20,
-  },
-  titleRow: { marginTop: 14, paddingBottom: 14, borderBottomWidth: 1, borderColor: '#a8b7ac',
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 },
-  title: {
-    fontSize: 30,
-    fontWeight: '700',
-    color: '#172f28',
-  },
-  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  filterButton: { minHeight: 48, paddingHorizontal: 14, justifyContent: 'center', borderRadius: 8,
-    borderWidth: 1, borderColor: '#205c4a' },
-  criteria: { flex: 1, color: '#205c4a', fontSize: 15, fontWeight: '600' },
-  excerpt: { marginTop: 6, color: '#205c4a', fontSize: 15, lineHeight: 22 },
+  screen: { flex: 1, backgroundColor: '#f8f7f1' },
+  page: { flex: 1, width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: 20 },
+  directory: { backgroundColor: colors.paper, paddingHorizontal: 16 },
+  hero: { overflow: 'hidden', backgroundColor: colors.hero, marginHorizontal: -16, paddingHorizontal: 18, paddingTop: 6, paddingBottom: 16, gap: 14 },
+  notice: { marginTop: 8, padding: 10, backgroundColor: colors.mint, color: colors.green, borderRadius: 10, overflow: 'hidden' },
+  titleRow: { flexDirection: 'row', gap: 10, alignItems: 'center' },
+  title: { fontSize: 28, fontWeight: '700', color: '#fff', flexShrink: 1 },
+  count: { fontSize: 13, color: '#fff', backgroundColor: '#ffffff25', overflow: 'hidden', borderRadius: 9, paddingHorizontal: 10, paddingVertical: 4 },
+  round: { marginLeft: 'auto', width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: '#ffffff21' },
+  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  searchBox: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingLeft: 12, gap: 8, backgroundColor: '#fff', borderRadius: 13 },
+  search: { flex: 1, minHeight: 46, paddingRight: 6, color: colors.ink, fontSize: 15 },
+  filterButton: { width: 46, height: 46, justifyContent: 'center', alignItems: 'center', borderRadius: 13,
+    borderWidth: 1, backgroundColor: '#ffffff20', borderColor: '#ffffff42' },
+  filtered: { backgroundColor: '#e8be76' },
+  tools: { flexDirection: 'row', gap: 8, paddingTop: 14 },
+  tool: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, minHeight: 44,
+    borderRadius: 12, backgroundColor: '#fff', borderWidth: 1, borderColor: colors.line },
+  exportLabel: { fontSize: 14, fontWeight: '600', color: colors.green, flexShrink: 1 },
+  active: { backgroundColor: colors.green },
+  light: { color: '#fff' },
+  listHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 44 },
+  retry: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  criteria: { flex: 1, color: colors.green, fontSize: 15, fontWeight: '600' },
+  excerpt: { marginTop: 6, color: colors.green, fontSize: 15, lineHeight: 22 },
   searchError: { color: '#932d24', marginVertical: 6 },
-  search: {
-    flex: 1,
-    minHeight: 48, marginVertical: 12, paddingHorizontal: 14,
-    borderWidth: 1, borderColor: '#85988a', borderRadius: 8,
-    backgroundColor: '#ffffff', color: '#172f28', fontSize: 16,
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 16,
-    paddingVertical: 16,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderColor: '#bdc8be',
-  },
-  rowPressed: { backgroundColor: '#e1e9e2' },
-  rowHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
-  draftBadge: {
-    backgroundColor: '#205c4a', color: '#ffffff', fontSize: 14, fontWeight: '600',
-    paddingHorizontal: 9, paddingVertical: 3, borderRadius: 6, overflow: 'hidden',
-  },
-  resume: { fontSize: 16, fontWeight: '600', color: '#205c4a' },
-  details: {
-    flex: 1,
-    gap: 4,
-  },
-  date: {
-    fontSize: 14,
-    color: '#4f655a',
-    fontVariant: ['tabular-nums'],
-  },
-  name: {
-    fontSize: 21,
-    fontWeight: '600',
-    color: '#172f28',
-  },
-  company: {
-    fontSize: 16,
-    color: '#364d41',
-  },
-  thumbnail: {
-    width: 88,
-    aspectRatio: 8 / 5,
-    borderRadius: 3,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: '#bdc8be',
-  },
-  empty: {
-    marginTop: 36,
-    textAlign: 'center',
-    fontSize: 16,
-    color: '#4f655a',
-  },
-  footer: {
-    flexDirection: 'row', justifyContent: 'center', gap: 12, flexWrap: 'wrap',
-    alignItems: 'center',
-    paddingVertical: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderColor: '#bdc8be',
-  },
-  exportButton: {
-    minHeight: 48, justifyContent: 'center', paddingHorizontal: 18,
-    borderRadius: 24, borderWidth: 1, borderColor: '#205c4a',
-  },
-  exportLabel: { fontSize: 17, fontWeight: '600', color: '#205c4a' },
-  registerButton: {
-    minHeight: 48,
-    minWidth: 136,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: 24,
-    borderRadius: 24,
-    backgroundColor: '#205c4a',
-  },
-  registerPressed: {
-    backgroundColor: '#174737',
-  },
-  registerLabel: {
-    fontSize: 18,
-    fontWeight: '600',
-    color: '#ffffff',
-  },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 14, marginBottom: 9, borderWidth: 1,
+    backgroundColor: '#fff', borderRadius: 16, borderColor: colors.line },
+  rowPressed: { backgroundColor: colors.mint },
+  rowHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  draftBadge: { backgroundColor: '#fff0ce', color: '#78490a', fontSize: 12, fontWeight: '700',
+    paddingHorizontal: 8, paddingVertical: 3, borderRadius: 7, overflow: 'hidden' },
+  resume: { fontSize: 14, fontWeight: '700', color: colors.green },
+  details: { flex: 1, gap: 4 },
+  date: { fontSize: 13, color: colors.dim, fontVariant: ['tabular-nums'], flexShrink: 1 },
+  name: { fontSize: 19, color: colors.ink, fontWeight: '700', flexShrink: 1 },
+  company: { fontSize: 15, color: '#465f56', marginBottom: 3 },
+  thumbnail: { width: 82, aspectRatio: 1.7, borderRadius: 5, borderWidth: StyleSheet.hairlineWidth, borderColor: '#cedad3' },
+  empty: { marginTop: 36, textAlign: 'center', fontSize: 16, color: colors.dim },
+  footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', backgroundColor: '#fff',
+    marginHorizontal: -16, paddingHorizontal: 4, paddingVertical: 9, borderTopWidth: 1, borderColor: colors.line },
+  nav: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 4, minHeight: 50 },
+  navText: { color: colors.dim, fontSize: 12, fontWeight: '600', textAlign: 'center' },
+  badge: { position: 'absolute', top: -6, left: 14, backgroundColor: '#b14e31', color: '#fff', fontWeight: '700',
+    paddingHorizontal: 4, minWidth: 18, textAlign: 'center', borderRadius: 11, overflow: 'hidden', fontSize: 11 },
+  registerButton: { height: 50, width: 50, alignItems: 'center', justifyContent: 'center', borderRadius: 16, backgroundColor: colors.green },
+  pressed: { opacity: 0.75 },
+  overlay: { ...StyleSheet.absoluteFill, justifyContent: 'flex-end', backgroundColor: '#0b241e55' },
+  sheet: { gap: 10, backgroundColor: '#fff', padding: 20, borderTopLeftRadius: 24, borderTopRightRadius: 24 },
 });

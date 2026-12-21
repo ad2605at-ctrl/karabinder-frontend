@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { contactFields, fillFromOcr, isCardInfo, normalizeIndustry, type CardInfo, type CardReader } from './cardInfo';
+import { colors, Icon } from './Design';
 import { IndustryChoices } from './IndustryChoices';
 
 export function ContactFields({ value, onChange, disabled }: {
@@ -8,7 +9,7 @@ export function ContactFields({ value, onChange, disabled }: {
 }) {
   return <>{contactFields.map(({ key, label }) => (
     <View key={key} style={styles.field}>
-      <Text>{label}</Text>
+      <Text style={styles.label}>{label}</Text>
       <TextInput accessibilityLabel={label} value={value[key] ?? ''}
         maxLength={key === 'phone' ? 50 : 255}
         editable={!disabled} onChangeText={text => onChange({ ...value, [key]: text })}
@@ -19,10 +20,10 @@ export function ContactFields({ value, onChange, disabled }: {
   ))}</>;
 }
 
-export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, onBusy, candidateCount, children }: {
+export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, onBusy, preview, candidateCount, children }: {
   value: CardInfo; onChange: (value: CardInfo) => void; photoUri: string | null;
   readCard: CardReader; disabled: boolean; onBusy: (busy: boolean) => void;
-  candidateCount: number; children: ReactNode;
+  preview?: boolean; candidateCount: number; children: ReactNode;
 }) {
   const [message, setMessage] = useState('');
   const [reading, setReading] = useState(false);
@@ -61,40 +62,50 @@ export function CardInfoEditor({ value, onChange, photoUri, readCard, disabled, 
   }
   return (
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
-      {photoUri && <Image source={{ uri: photoUri }} resizeMode="contain" style={styles.photo} accessibilityLabel="確認する名刺" />}
       {photoUri && <>
-        <Text>読み取り時に写真をサーバーに保存し、空欄を自動入力します。読み直す項目は先に消してください。</Text>
-        <Pressable accessibilityRole="button" disabled={disabled} onPress={reading ? cancel : read} style={styles.button}>
-          <Text>{reading ? '読み取り中… 中止する' : '写真から読み取る'}</Text>
-        </Pressable>
+        <Image source={{ uri: photoUri }} resizeMode="contain" style={[styles.photo, preview && { height: 255 }]}
+          accessibilityLabel={preview ? '撮影した名刺' : '確認する名刺'} />
+        <View style={styles.panel}>
+          {preview && <Text style={styles.title}>名刺の文字を読み取る</Text>}
+          <Text style={styles.hint}>読み取り時に写真をサーバーに保存し、空欄を自動入力します。読み直す項目は先に消してください。</Text>
+          <Pressable accessibilityRole="button" disabled={disabled} onPress={reading ? cancel : read} style={styles.button}>
+            <Icon name="scan" /><Text style={styles.notice}>{reading ? '読み取り中… 中止する' : '写真から読み取る'}</Text>
+          </Pressable>
+        </View>
       </>}
-      {!!message && <Text accessibilityRole="alert">{message}</Text>}
-      {candidateCount > 0 && (
-        <Text accessibilityLiveRegion="polite" style={styles.notice}>
-          同じ人物の候補が{candidateCount}件あります。入力欄の下で登録先を選んでください。
-        </Text>
-      )}
-      <ContactFields value={value} onChange={onChange} disabled={disabled || reading} />
-      <Text>業界</Text>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: industryOpen }}
-        disabled={disabled || reading} onPress={() => setIndustryOpen(open => !open)} style={styles.industry}>
-        <Text style={styles.industryName}>{normalizeIndustry(value.industry) || '未設定'}</Text>
-        <Text style={styles.notice}>{industryOpen ? '閉じる' : '業界を選択'}</Text>
-      </Pressable>
-      {industryOpen && <IndustryChoices value={value.industry ?? ''} disabled={disabled || reading}
-        onChange={industry => onChange({ ...value, industry })} />}
-      {children}
+      {!preview && <>
+        {!!message && <Text accessibilityRole="alert">{message}</Text>}
+        {candidateCount > 0 && (
+          <Text accessibilityLiveRegion="polite" style={styles.notice}>
+            同じ人物の候補が{candidateCount}件あります。入力欄の下で登録先を選んでください。
+          </Text>
+        )}
+        <ContactFields value={value} onChange={onChange} disabled={disabled || reading} />
+        <Text>業界</Text>
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: industryOpen }}
+          disabled={disabled || reading} onPress={() => setIndustryOpen(open => !open)} style={styles.industry}>
+          <Text style={styles.industryName}>{normalizeIndustry(value.industry) || '未設定'}</Text>
+          <Text style={styles.notice}>{industryOpen ? '閉じる' : '業界を選択'}</Text>
+        </Pressable>
+        {industryOpen && <IndustryChoices value={value.industry ?? ''} disabled={disabled || reading}
+          onChange={industry => onChange({ ...value, industry })} />}
+        {children}
+      </>}
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  content: { padding: 12, gap: 12 },
-  photo: { width: '100%', height: 160, backgroundColor: '#e2e8e0' },
+  content: { gap: 12, paddingBottom: 20 },
+  title: { fontWeight: '700', fontSize: 17, color: colors.ink },
+  panel: { padding: 14, gap: 10, backgroundColor: '#fff', borderWidth: 1, borderColor: colors.line, borderRadius: 16 },
+  label: { color: colors.dim, fontSize: 14, fontWeight: '600' },
+  hint: { color: colors.dim, fontSize: 14, lineHeight: 21 },
+  photo: { width: '100%', height: 160, backgroundColor: '#dce7e1', borderRadius: 16 },
   field: { gap: 6 },
   industry: { flexDirection: 'row', minHeight: 48, alignItems: 'center', gap: 12 },
   industryName: { flex: 1, fontSize: 17, color: '#172f28' },
   notice: { color: '#205c4a', fontWeight: '600' },
-  input: { minHeight: 48, fontSize: 17, padding: 10, borderWidth: 1, borderColor: '#87988c', borderRadius: 8 },
-  button: { minHeight: 44, alignItems: 'center', justifyContent: 'center', backgroundColor: '#e2e8e0', borderRadius: 8 },
+  input: { minHeight: 48, fontSize: 17, padding: 10, borderWidth: 1, color: colors.ink, backgroundColor: '#fff', borderColor: '#b6cac0', borderRadius: 11 },
+  button: { flexDirection: 'row', gap: 8, minHeight: 46, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.mint, borderRadius: 12 },
 });

@@ -1,8 +1,9 @@
 import { CameraView } from 'expo-camera';
 import { randomUUID } from 'expo-crypto';
 import { useRef, useState } from 'react';
-import { Image, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, StatusBar, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { CardOutlines, colors, Icon, ScreenTabs } from './Design';
 import { useCardCamera } from './useCardCamera';
 import { useConversationRecording } from './useConversationRecording';
 import { saveDraft, saveRecord, savedMediaUri, type AudioClip, type SavedRecord } from './records';
@@ -38,9 +39,9 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
   const [note, setNote] = useState(draft?.note ?? '');
   const [panel, setPanel] = useState<'camera' | 'memo' | 'info' | 'participants'>('camera');
   const [selected, setSelected] = useState(draft?.participantIds ?? []);
-  function togglePanel(next: typeof panel) {
+  function selectPanel(next: typeof panel) {
     camera.cancel();
-    setPanel(current => current === next ? 'camera' : next);
+    setPanel(next);
   }
   const [cardInfo, setCardInfo] = useState(draft?.cardInfo ?? emptyCardInfo);
   const [reading, setReading] = useState(false);
@@ -62,6 +63,11 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
       }
       if (normalizeIndustry(cardInfo.industry)) {
         setSaveError('業界を保存するには、氏名またはメールアドレスを入力してください。');
+        return;
+      }
+      if (Object.values(cardInfo).some(Boolean)) {
+        setPanel('info');
+        setSaveError('名刺情報を保存するには、氏名またはメールアドレスを入力してください。');
         return;
       }
       onDone();
@@ -168,17 +174,39 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
     }
     void recording.finish();
   };
+  function back() {
+    if (recording.busy || cameraBusy) return;
+    if (camera.live) return camera.cancel();
+    if (!camera.photoUri && !recording.sessionOpen && !recording.savedClips.current.length &&
+        !note.trim() && !cardInfo.name.trim() && !cardInfo.email.trim()) {
+      if (!draft && !selected.length && !Object.values(cardInfo).some(Boolean)) return onDone();
+      Alert.alert('保存せずに戻りますか？', '下書きの保存には氏名・メールアドレス・メモ・写真・録音のいずれかが必要です。', [
+        { text: '編集を続ける', style: 'cancel' },
+        { text: '保存せず戻る', style: 'destructive', onPress: () => onDone() },
+      ]);
+      return;
+    }
+    Alert.alert('一覧に戻りますか？', '入力内容を下書きに保存して戻れます。', [
+      { text: '編集を続ける', style: 'cancel' },
+      { text: '下書き保存して戻る', onPress: recording.saveDraft },
+    ]);
+  }
   const shutterDisabled = camera.phase !== 'ready' && camera.phase !== 'idle';
   const cameraLabel = camera.live ? 'シャッター' : camera.photoUri ? '撮り直す' : '撮影';
   const stateLabel = recording.sessionOpen
     ? (recording.isRecording ? '録音中' : '録音待機中')
     : '録音停止';
   return (
-    <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={finish}>
+    <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={back}>
       <SafeAreaProvider>
-        <SafeAreaView style={styles.screen}>
+        <StatusBar barStyle="light-content" />
+        <SafeAreaView style={styles.screen} edges={['top', 'left', 'right']}>
           <KeyboardAvoidingView style={styles.page} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
             <View style={styles.header}>
+              <CardOutlines />
+              <Pressable accessibilityRole="button" disabled={recording.busy || cameraBusy} style={styles.done} onPress={back}>
+                <Icon name="back" color="#fff" /><Text style={styles.doneLabel}>戻る</Text>
+              </Pressable>
               <Text accessibilityRole="header" style={styles.title}>{draft ? '下書きを再開' : '新規登録'}</Text>
               <Pressable
                 accessibilityRole="button"
@@ -189,18 +217,23 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
                 <Text style={styles.doneLabel}>{recording.busy ? '処理中…' : '完了'}</Text>
               </Pressable>
             </View>
+            <ScreenTabs segmented value={panel} select={selectPanel} disabled={recording.busy || cameraBusy}
+              tabs={[['camera', '写真'], ['info', '名刺情報'], ['memo', 'メモ'], ['participants', '参加者']]} />
             {panel === 'participants' ? (
               <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1 }} contentContainerStyle={{ paddingVertical: 12 }}>
                 <ParticipantPicker people={people} selected={participantIds} primaryId={personId}
                   primaryName={cardInfo.name.trim() || cardInfo.email.trim() || (camera.photoUri ? '氏名未登録' : undefined)}
                   onChange={ids => { setSelected(ids); setSaveError(''); }} disabled={recording.busy} />
               </ScrollView>
-            ) : panel === 'info' ? (
-              <CardInfoEditor value={cardInfo} candidateCount={needsChoice ? candidates.length : 0} onChange={next => {
+            ) : panel === 'info' || (panel === 'camera' && camera.photoUri && !camera.live) ? (
+              <CardInfoEditor preview={panel === 'camera'} value={cardInfo} candidateCount={needsChoice ? candidates.length : 0} onChange={next => {
                 if (next.name !== cardInfo.name || next.email !== cardInfo.email) setPersonId(undefined);
                 setSaveError('');
                 setCardInfo(next);
-              }} photoUri={camera.photoUri} readCard={readCard} onBusy={setReading} disabled={recording.busy}>
+              }} photoUri={camera.photoUri} readCard={readCard} onBusy={busy => {
+                setReading(busy);
+                if (!busy) setPanel('info');
+              }} disabled={recording.busy}>
                 {keepOwner ? <Text>サーバーの現在の所属を使います。</Text> :
                 <PersonCandidates candidates={candidates} selectedId={personId} newId={newId} serverCard={!!serverId.current}
                   onSelect={id => {
@@ -241,36 +274,18 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
                     <Text style={styles.cancelLabel}>キャンセル</Text>
                   </Pressable>
                 </>
-              ) : camera.photoUri ? (
-                <Image
-                  accessible
-                  accessibilityLabel="撮影した名刺"
-                  source={{ uri: camera.photoUri }}
-                  resizeMode="contain"
-                  style={StyleSheet.absoluteFill}
-                />
               ) : (
                 <View style={styles.cardFrame}>
-                  <Text style={styles.previewLabel}>名刺のプレビュー</Text>
+                  <Icon name="card" size={44} />
+                  <Text style={styles.previewLabel}>「撮影」で名刺を撮ります</Text>
+                  <Text style={styles.hint}>手入力は「名刺情報」から</Text>
                 </View>
               )}
             </View>}
-            <Pressable accessibilityRole="button" disabled={recording.busy || cameraBusy}
-              onPress={() => togglePanel('memo')} style={styles.more}>
-              <Text style={styles.mediaLabel}>{panel === 'memo' ? '撮影画面に戻る' : 'メモ・その他'}</Text>
-            </Pressable>
-            <Pressable accessibilityRole="button" disabled={recording.busy || cameraBusy}
-              onPress={() => togglePanel('info')} style={styles.more}>
-              <Text style={styles.mediaLabel}>{panel === 'info' ? '名刺情報を確認して戻る' : '名刺情報'}</Text>
-            </Pressable>
-            <Pressable accessibilityRole="button" disabled={recording.busy || cameraBusy}
-              onPress={() => togglePanel('participants')} style={styles.more}>
-              <Text style={styles.mediaLabel}>{panel === 'participants' ? '参加者を確認して戻る' : '参加者'}</Text>
-            </Pressable>
             {waitingOcr && <Text style={styles.previewLabel}>読み取り中です。下書き保存して次の登録に進めます。</Text>}
             <Pressable accessibilityRole="button" disabled={recording.busy || (cameraBusy && !waitingOcr)}
               onPress={recording.saveDraft} style={styles.more}>
-              <Text style={styles.mediaLabel}>下書き保存して戻る</Text>
+              <Icon name="draft" size={18} /><Text style={styles.mediaLabel}>下書き保存して戻る</Text>
             </Pressable>
             {!!draft?.audio.length && <Text style={styles.previewLabel}>保存済みの録音 {draft.audio.length}件</Text>}
             {camera.message !== '' && (
@@ -292,7 +307,7 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
             {recording.durationMillis !== null && (
               <Text style={styles.timer}>{stateLabel}　{formatDuration(recording.durationMillis)}</Text>
             )}
-            <View style={styles.controls}>
+            <SafeAreaView edges={['bottom']} style={styles.controls}>
               <Pressable
                 accessibilityRole="button"
                 disabled={recording.busy}
@@ -302,20 +317,24 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
                   (pressed || recording.busy) && styles.dimmed,
                 ]}
               >
-                <Text style={styles.recordLabel}>{recording.sessionOpen ? '停止' : '録音'}</Text>
+                {!recording.sessionOpen && <Icon name="mic" />}
+                <Text style={[styles.mediaLabel, recording.sessionOpen && styles.recordLabel]}>{recording.sessionOpen ? '停止' : '録音'}</Text>
               </Pressable>
               <Pressable
                 accessibilityRole="button"
-                disabled={shutterDisabled || recording.busy || panel !== 'camera'}
-                onPress={camera.live ? camera.takePhoto : camera.openCamera}
+                disabled={shutterDisabled || recording.busy || reading}
+                onPress={camera.live ? camera.takePhoto : () => {
+                  setPanel('camera');
+                  void camera.openCamera();
+                }}
                 style={({ pressed }) => [
                   styles.mediaButton, styles.cameraButton,
                   (pressed || shutterDisabled || recording.busy) && styles.dimmed,
                 ]}
               >
-                <Text style={styles.mediaLabel}>{cameraLabel}</Text>
+                <Icon name="camera" color="#fff" /><Text style={styles.recordLabel}>{cameraLabel}</Text>
               </Pressable>
-            </View>
+            </SafeAreaView>
           </KeyboardAvoidingView>
         </SafeAreaView>
       </SafeAreaProvider>
@@ -324,44 +343,26 @@ export function RegistrationScreen({ onDone, draft, session, expired, people = [
 }
 
 const styles = StyleSheet.create({
-  memo: { flex: 1, fontSize: 17, padding: 16, borderWidth: 1, borderColor: '#87988c', borderRadius: 12 },
-  more: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  screen: { flex: 1, backgroundColor: '#f8f7f1' },
-  page: {
-    flex: 1,
-    width: '100%',
-    maxWidth: 640,
-    alignSelf: 'center',
-    paddingHorizontal: 20,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    paddingVertical: 12,
-  },
-  title: { flexShrink: 1, fontSize: 28, fontWeight: '700', color: '#172f28' },
-  done: {
-    minHeight: 48,
-    justifyContent: 'center',
-    paddingHorizontal: 18,
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: '#205c4a',
-  },
-  donePressed: { backgroundColor: '#e1e9e2' },
-  doneLabel: { fontSize: 17, fontWeight: '600', color: '#205c4a' },
+  memo: { flex: 1, fontSize: 17, padding: 16, borderWidth: 1, borderColor: '#b6cac0', borderRadius: 12, backgroundColor: '#fff', color: colors.ink },
+  more: { flexDirection: 'row', gap: 6, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  screen: { flex: 1, backgroundColor: colors.hero },
+  page: { flex: 1, width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: 16, backgroundColor: colors.paper },
+  header: { overflow: 'hidden', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginHorizontal: -16,
+    backgroundColor: colors.hero, paddingHorizontal: 16, paddingVertical: 10, gap: 8 },
+  title: { flex: 1, textAlign: 'center', fontSize: 19, fontWeight: '700', color: '#fff' },
+  done: { minHeight: 44, minWidth: 58, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+  donePressed: { opacity: 0.6 },
+  doneLabel: { fontSize: 16, fontWeight: '600', color: '#fff' },
   preview: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#e2e8e0',
+    backgroundColor: '#dce7e1',
     borderRadius: 12,
     overflow: 'hidden',
   },
   cardFrame: {
-    width: '80%',
+    width: '87%', gap: 8, backgroundColor: '#ffffff99',
     aspectRatio: 8 / 5,
     maxHeight: '85%',
     alignItems: 'center',
@@ -370,25 +371,19 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#87988c',
   },
-  previewLabel: { fontSize: 15, color: '#496052' },
+  previewLabel: { fontSize: 16, fontWeight: '600', color: colors.ink },
+  hint: { fontSize: 14, color: colors.dim },
   cancel: {
     position: 'absolute', top: 12, right: 12, minHeight: 44, justifyContent: 'center',
     paddingHorizontal: 14, borderRadius: 22, backgroundColor: '#172f28',
   },
   cancelLabel: { color: '#fff', fontSize: 15, fontWeight: '600' },
-  controls: { flexDirection: 'row', justifyContent: 'center', gap: 16, paddingVertical: 16 },
-  mediaButton: {
-    flex: 1,
-    maxWidth: 140,
-    minHeight: 52,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 26,
-    backgroundColor: '#e4e7df',
-  },
-  cameraButton: { borderWidth: 1, borderColor: '#205c4a' },
-  mediaLabel: { fontSize: 17, fontWeight: '600', color: '#205c4a' },
-  recordButton: { backgroundColor: '#205c4a' },
+  controls: { flexDirection: 'row', gap: 10, paddingVertical: 10, backgroundColor: '#fff',
+    borderTopWidth: 1, borderColor: colors.line, marginHorizontal: -16, paddingHorizontal: 16 },
+  mediaButton: { flex: 1, flexDirection: 'row', gap: 7, minHeight: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 13 },
+  cameraButton: { backgroundColor: colors.green },
+  mediaLabel: { fontSize: 15, fontWeight: '600', color: colors.green },
+  recordButton: { backgroundColor: colors.mint },
   stopButton: { backgroundColor: '#94453d' },
   dimmed: { opacity: 0.7 },
   recordLabel: { fontSize: 17, fontWeight: '600', color: '#ffffff' },

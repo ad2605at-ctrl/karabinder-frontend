@@ -18,6 +18,7 @@ import { normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 import { DetailEditor } from './DetailEditor';
 import { IndustryChoices } from './IndustryChoices';
 import { AiProgress } from './AiProgress';
+import { colors, Icon, ScreenTabs } from './Design';
 import { SharingEditor } from './SharingEditor';
 import type { Result } from './processing';
 
@@ -104,28 +105,12 @@ function useServerHistory(session: Session, id: number | undefined, expired: () 
   };
 }
 
-function ServerHistory({ id, session, expired, saving, setSaving, history, children }: AccountProps & {
-  children: React.ReactNode;
-  id: number; saving: boolean; setSaving: (saving: boolean) => void; history: ReturnType<typeof useServerHistory>;
-}) {
-  const { detail, setDetail, failed, retry } = history;
-  if (failed) return (
-    <Pressable accessibilityRole="button" style={styles.sectionButton}
-      onPress={retry}>
-      <Text>業界・会話・メモを取得できませんでした。再読み込み</Text>
-    </Pressable>
-  );
-  if (!detail) return <Text>業界・会話・メモを読み込み中…</Text>;
-  return (
-    <View style={styles.summary}>
-      <IndustryEditor value={detail.industry} saving={saving} setSaving={setSaving} expired={expired}
-        save={async industry => {
-          await updateCardIndustry(session, id, industry);
-          setDetail({ ...detail, industry });
-        }} />
-      {children}
-    </View>
-  );
+type DetailTab = 'history' | 'profile' | 'photo';
+
+// 編集途中の値や処理状況の自動更新をタブ切替で失わないようにする。
+function TabPanel({ active, children }: { active: boolean; children: React.ReactNode }) {
+  return <View style={active ? styles.summary : styles.hidden} accessibilityElementsHidden={!active}
+    importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}>{children}</View>;
 }
 
 function ConversationHistory({ items, selected, select, add, saving, children }: {
@@ -135,8 +120,8 @@ function ConversationHistory({ items, selected, select, add, saving, children }:
   return <>
     <View style={styles.industryRow}>
       <Text accessibilityRole="header" style={styles.sectionTitle}>会話履歴</Text>
-      <Pressable accessibilityRole="button" disabled={saving} onPress={add} style={[styles.back, styles.save]}>
-        <Text style={styles.saveLabel}>＋ 会話を追加</Text>
+      <Pressable accessibilityRole="button" disabled={saving} onPress={add} style={styles.change}>
+        <Text style={styles.backLabel}>＋ 会話を追加</Text>
       </Pressable>
     </View>
     {selected ?
@@ -262,8 +247,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
       await onUpdateParticipants(record.id, ids);
       if (card.shared && !ids.includes(String(personCard.id)) && owner?.id !== personCard.id) {
         setSelectedId(undefined); setMeetingId(undefined);
-        setPhotoOpen(false);
-        setContactsOpen(false);
+        setTab('history');
         setPhotoFailed(false);
       }
       setEditing(false);
@@ -271,8 +255,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
     } catch { setError('参加者を保存できませんでした。もう一度お試しください。'); }
     finally { lock.current = false; setSaving(false); }
   }
-  const [photoOpen, setPhotoOpen] = useState(false);
-  const [contactsOpen, setContactsOpen] = useState(false);
+  const [tab, setTab] = useState<DetailTab>('history');
   const [photoFailed, setPhotoFailed] = useState(false);
   const items = [...(history.detail?.conversations ?? card.conversations ?? [])];
   // ID 0 は端末の登録時の記録。従来のメモ・録音・要約を追加分と区別する。
@@ -335,7 +318,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
         card={card} meetingId={meeting.id} saving={saving} setSaving={setSaving} />
     : <Text style={styles.secondary}>アクションは一覧を読み直してから確認してください。</Text>);
   const details = <ConversationDetails key={card.id + ':' + (meeting?.id ?? 'none')}
-    openMail={() => setMode('mail')} saving={saving}
+    active={tab === 'history'} openMail={() => setMode('mail')} saving={saving}
     session={session} expired={expired} card={card} meeting={meeting} notes={history.detail?.notes} />;
   const conversations = <ConversationHistory items={items} selected={meeting} saving={saving}
     add={() => { setNotice(''); setMode('add'); }}
@@ -399,6 +382,13 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
     setMode('detail');
   }
   const cancel = () => setMode('detail');
+  const loaded = history.detail;
+  const canRead = !card.serverCardId || !!loaded;
+  const loadingState = history.failed ? (
+    <Pressable accessibilityRole="button" style={styles.sectionButton} onPress={history.retry}>
+      <Text>業界・会話・メモを取得できませんでした。再読み込み</Text>
+    </Pressable>
+  ) : <Text>業界・会話・メモを読み込み中…</Text>;
   const registration = !meeting || meeting.id === 0;
   const participantControls = record && !record.sync && registration && (
     <View style={styles.summary}>
@@ -462,143 +452,127 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
             : mode === 'edit' ? <DetailEditor card={card} detail={history.detail} save={save} cancel={cancel} ocr={ocr}
               saving={saving} setSaving={setSaving} expired={expired} /> : <>
             <View style={styles.header}>
-              <Pressable
-                accessibilityRole="button"
-                disabled={saving}
-                onPress={onBack}
-                style={({ pressed }) => [styles.back, pressed && styles.pressed]}
-              >
-                <Text style={styles.backLabel}>戻る</Text>
+              <Pressable accessibilityRole="button" disabled={saving} onPress={onBack} style={styles.headerAction}>
+                <Icon name="back" /><Text style={styles.backLabel}>戻る</Text>
               </Pressable>
               <Text accessibilityRole="header" style={styles.title}>名刺の詳細</Text>
-              {!card.shared && !card.isSample && (!card.serverCardId || history.detail) && (
-                <Pressable accessibilityRole="button" disabled={saving} style={styles.back}
+              {!card.shared && !card.isSample && canRead ? (
+                <Pressable accessibilityRole="button" disabled={saving} style={styles.headerAction}
                   onPress={() => { setNotice(''); setOcr(undefined); setMode('edit'); }}>
                   <Text style={styles.backLabel}>編集</Text>
                 </Pressable>
-              )}
+              ) : <View style={styles.headerAction} />}
             </View>
+            <View style={styles.profile}>
+              <Text accessible={false} style={styles.avatar}>{Array.from(card.name.trim())[0] || '―'}</Text>
+              <View style={{ flex: 1, gap: 3 }}>
+                <Text selectable numberOfLines={2} style={styles.name}>{card.name.trim() || '氏名未登録'}</Text>
+                <Text selectable numberOfLines={2} style={styles.company}>{card.company?.trim() || '会社名未登録'}</Text>
+              </View>
+            </View>
+            <ScreenTabs value={tab} disabled={saving} select={(value: DetailTab) => {
+              setTab(value);
+              scroll.current?.scrollTo({ y: 0, animated: false });
+            }} tabs={[['history', '会話履歴'], ['profile', '基本情報'], ['photo', '名刺・OCR']]} />
             {!!notice && <Text accessibilityLiveRegion="polite" style={styles.secondary}>{notice}</Text>}
             <ScrollView ref={scroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled"
               automaticallyAdjustKeyboardInsets>
               {card.isSample && <Text style={styles.secondary}>サンプルデータ</Text>}
-              <Text style={styles.secondary}>{card.dateLabel ?? '会った日'}　{card.lastMetOn.replace(/-/g, '/')}</Text>
-              <Text selectable style={styles.name}>{card.name.trim() || '氏名未登録'}</Text>
-              <Text selectable style={styles.company}>{card.company?.trim() || '会社名未登録'}</Text>
-              {!!card.serverCardId && <Text style={styles.secondary}>サーバー名刺 #{card.serverCardId}</Text>}
-              {!!card.department && <Text selectable style={styles.company}>{card.department}</Text>}
-              {!!card.jobTitle && <Text selectable style={styles.company}>{card.jobTitle}</Text>}
-              {!card.shared && !card.isSample && !card.isDraft && (
-                <Pressable accessibilityRole="button" disabled={saving || (!!card.serverCardId && !history.detail && !history.failed)}
-                  style={styles.sectionButton} onPress={() => setMode('person')}>
-                  <Text style={styles.backLabel}>人物の整理</Text>
-                  <Text style={styles.secondary}>名刺 {people.find(person => person.id === personCard.id)?.cards.length ?? 1}件</Text>
-                </Pressable>
-              )}
-              {card.shared ? <View style={styles.summary}>
-                <Text accessibilityRole="header" style={styles.sectionTitle}>共有の会話</Text>
-                {!!card.summary && <Text selectable style={styles.body}>{card.summary}</Text>}
-                {nextActions}
-                {details}
-              </View> : card.serverCardId ? (
-                <ServerHistory key={card.serverCardId} id={card.serverCardId} session={session} expired={expired}
-                  history={history} saving={saving} setSaving={setSaving}>
-                  {!!card.thumbnail && record?.photoUploaded !== false && <AiProgress session={session}
-                    expired={expired} disabled={saving} target={{ kind: 'ocr', id: card.serverCardId }}
-                    review={draft => { setOcr(draft); setNotice(''); setMode('edit'); }} />}
-                  {conversations}
-                </ServerHistory>
-              ) : <View style={styles.summary}>
-                {!card.isSample && <IndustryEditor key={card.id} value={card.industry ?? ''} expired={expired}
-                  saving={saving} setSaving={setSaving} save={industry => saveLocalIndustry(String(card.id), industry)} />}
-                {card.isSample ? <>
+              <TabPanel active={tab === 'history'}>
+                {card.shared ? <>
+                  <Text accessibilityRole="header" style={styles.sectionTitle}>共有の会話</Text>
+                  {!!card.summary && <Text selectable style={styles.body}>{card.summary}</Text>}
+                  {nextActions}
+                  {details}
+                </> : !canRead ? loadingState : card.isSample ? <>
                   <Text accessibilityRole="header" style={styles.sectionTitle}>会話の要約</Text>
                   <Text selectable style={styles.body}>{card.summary || '要約はまだ生成されていません。'}</Text>
                   {details}
                 </> : conversations}
-              </View>}
-              {participantControls}
-              {!!personCard.history && personCard.history.length > 1 && (
-                <View style={styles.summary}>
-                  <Text accessibilityRole="header" style={styles.sectionTitle}>名刺・会話の履歴</Text>
-                  {personCard.history.map((item, index) => (
-                    <Pressable key={item.id} accessibilityRole="button"
-                      accessibilityState={{ selected: card.id === item.id }}
-                      disabled={saving}
-                      onPress={() => {
-                        setSelectedId(item.id); setMeetingId(undefined); setDeleteError(''); setNotice('');
-                        setPhotoOpen(false); setContactsOpen(false); setPhotoFailed(false);
-                        scroll.current?.scrollTo({ y: 0 });
-                      }}
-                      style={styles.sectionButton}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.secondary}>{item.lastMetOn.replace(/-/g, '/')}　記録 {personCard.history!.length - index}</Text>
-                        <Text numberOfLines={2} style={styles.body}>
-                          {item.shared ? '共有の会話　' + (item.note?.trim() || '録音・参加者を確認')
-                            : (item.name || '氏名未登録') + '　' + (item.company || '会社名未登録')}
-                        </Text>
-                      </View>
-                      <Text style={styles.secondary}>{card.id === item.id ? '表示中' : '開く'}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-              )}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{ expanded: photoOpen }}
-                onPress={() => setPhotoOpen(open => !open)}
-                style={({ pressed }) => [styles.sectionButton, pressed && styles.pressed]}
-              >
-                <Text style={styles.sectionTitle}>名刺写真</Text>
-                <Text style={styles.secondary}>{photoOpen ? '閉じる' : '開く'}</Text>
-              </Pressable>
-              {photoOpen && (
-                <View style={styles.expanded}>
-                  {card.thumbnail && !photoFailed ? (
-                    <Image
-                      accessible
-                      accessibilityLabel="名刺写真"
-                      source={card.thumbnail}
-                      resizeMode="contain"
-                      onError={() => setPhotoFailed(true)}
-                      style={styles.photo}
-                    />
-                  ) : (
-                    <Text style={styles.body}>
-                      {photoFailed ? '写真を読み込めませんでした。' : '名刺写真は登録されていません。'}
-                    </Text>
-                  )}
-                </View>
-              )}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{ expanded: contactsOpen }}
-                onPress={() => setContactsOpen(open => !open)}
-                style={({ pressed }) => [styles.sectionButton, pressed && styles.pressed]}
-              >
-                <Text style={styles.sectionTitle}>連絡先</Text>
-                <Text style={styles.secondary}>{contactsOpen ? '閉じる' : '開く'}</Text>
-              </Pressable>
-              {contactsOpen && (
-                <View style={styles.expanded}>
-                  <Text style={styles.secondary}>メールアドレス</Text>
-                  <Text selectable style={styles.body}>{card.email?.trim() || '未登録'}</Text>
-                  <Text style={styles.secondary}>電話番号</Text>
-                  <Text selectable style={styles.body}>{card.phone?.trim() || '未登録'}</Text>
-                </View>
-              )}
-              {canDeleteServer && <Pressable accessibilityRole="button" disabled={saving}
-                onPress={() => setMode('delete')} style={styles.sectionButton}>
-                <Text style={styles.deleteLabel}>サーバーの名刺を削除</Text>
-              </Pressable>}
-              {ownsCard && (
-                <View>
-                  {!!deleteError && <Text accessibilityRole="alert">{deleteError}</Text>}
-                  <Pressable accessibilityRole="button" disabled={saving} onPress={confirmDelete} style={styles.sectionButton}>
-                    <Text style={styles.deleteLabel}>この名刺を削除</Text>
+                {participantControls}
+                {!!personCard.history && personCard.history.length > 1 && (
+                  <View style={styles.summary}>
+                    <Text accessibilityRole="header" style={styles.sectionTitle}>名刺・会話の履歴</Text>
+                    {personCard.history.map((item, index) => (
+                      <Pressable key={item.id} accessibilityRole="button"
+                        accessibilityState={{ selected: card.id === item.id }}
+                        disabled={saving}
+                        onPress={() => {
+                          setSelectedId(item.id); setMeetingId(undefined); setDeleteError(''); setNotice('');
+                          setTab('history'); setPhotoFailed(false);
+                          scroll.current?.scrollTo({ y: 0 });
+                        }}
+                        style={styles.sectionButton}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.secondary}>{item.lastMetOn.replace(/-/g, '/')}　記録 {personCard.history!.length - index}</Text>
+                          <Text numberOfLines={2} style={styles.body}>
+                            {item.shared ? '共有の会話　' + (item.note?.trim() || '録音・参加者を確認')
+                              : (item.name || '氏名未登録') + '　' + (item.company || '会社名未登録')}
+                          </Text>
+                        </View>
+                        <Text style={styles.secondary}>{card.id === item.id ? '表示中' : '開く'}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                )}
+              </TabPanel>
+              <TabPanel active={tab === 'profile'}>
+                <Text style={styles.secondary}>{card.dateLabel ?? '会った日'}　{card.lastMetOn.replace(/-/g, '/')}</Text>
+                {!!card.serverCardId && <Text style={styles.secondary}>サーバー名刺 #{card.serverCardId}</Text>}
+                <Text style={styles.secondary}>氏名</Text>
+                <Text selectable style={styles.body}>{card.name.trim() || '氏名未登録'}</Text>
+                <Text style={styles.secondary}>会社名</Text>
+                <Text selectable style={styles.body}>{card.company?.trim() || '会社名未登録'}</Text>
+                {!!card.department && <Text selectable style={styles.company}>{card.department}</Text>}
+                {!!card.jobTitle && <Text selectable style={styles.company}>{card.jobTitle}</Text>}
+                <Text accessibilityRole="header" style={styles.sectionTitle}>連絡先</Text>
+                <Text style={styles.secondary}>メールアドレス</Text>
+                <Text selectable style={styles.body}>{card.email?.trim() || '未登録'}</Text>
+                <Text style={styles.secondary}>電話番号</Text>
+                <Text selectable style={styles.body}>{card.phone?.trim() || '未登録'}</Text>
+                {!card.shared && !card.isSample && !card.isDraft && <>
+                  {!canRead ? loadingState : <IndustryEditor key={card.id} value={loaded?.industry ?? card.industry ?? ''}
+                    saving={saving} setSaving={setSaving} expired={expired}
+                    save={async industry => {
+                      if (card.serverCardId && loaded) {
+                        await updateCardIndustry(session, card.serverCardId, industry);
+                        history.setDetail({ ...loaded, industry });
+                      } else await saveLocalIndustry(String(card.id), industry);
+                    }} />}
+                  <Pressable accessibilityRole="button" disabled={saving || (!canRead && !history.failed)}
+                    style={styles.sectionButton} onPress={() => setMode('person')}>
+                    <Text style={styles.backLabel}>人物の整理</Text>
+                    <Text style={styles.secondary}>名刺 {people.find(person => person.id === personCard.id)?.cards.length ?? 1}件</Text>
                   </Pressable>
-                </View>
-              )}
+                </>}
+                {canDeleteServer && <Pressable accessibilityRole="button" disabled={saving}
+                  onPress={() => setMode('delete')} style={styles.sectionButton}>
+                  <Text style={styles.deleteLabel}>サーバーの名刺を削除</Text>
+                </Pressable>}
+                {ownsCard && (
+                  <View>
+                    {!!deleteError && <Text accessibilityRole="alert">{deleteError}</Text>}
+                    <Pressable accessibilityRole="button" disabled={saving} onPress={confirmDelete} style={styles.sectionButton}>
+                      <Text style={styles.deleteLabel}>この名刺を削除</Text>
+                    </Pressable>
+                  </View>
+                )}
+              </TabPanel>
+              <TabPanel active={tab === 'photo'}>
+                <Text accessibilityRole="header" style={styles.sectionTitle}>名刺写真</Text>
+                {card.thumbnail && !photoFailed ? (
+                  tab === 'photo' && <Image accessible accessibilityLabel="名刺写真" source={card.thumbnail}
+                    resizeMode="contain" onError={() => setPhotoFailed(true)} style={styles.photo} />
+                ) : <Text style={styles.body}>
+                  {photoFailed ? '写真を読み込めませんでした。' : '名刺写真は登録されていません。'}
+                </Text>}
+                {!card.shared && !!card.serverCardId && !!card.thumbnail && record?.photoUploaded !== false &&
+                  (!canRead ? loadingState : <AiProgress key={card.serverCardId} session={session}
+                    expired={expired} disabled={saving} target={{ kind: 'ocr', id: card.serverCardId }}
+                    review={draft => { setOcr(draft); setNotice(''); setMode('edit'); }} />)}
+                {!!card.thumbnail && !card.isSample && (!card.serverCardId || record?.photoUploaded === false) &&
+                  <Text style={styles.secondary}>写真をサーバーに同期すると、ここで読み取り結果を確認できます。</Text>}
+              </TabPanel>
             </ScrollView>
             </>}
           </View>
@@ -610,25 +584,30 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
 
 const styles = StyleSheet.create({
   deleteLabel: { fontSize: 17, fontWeight: '600', color: '#992e2e' },
-  screen: { flex: 1, backgroundColor: '#f8f7f1' },
+  screen: { flex: 1, backgroundColor: '#fff' },
+  hidden: { display: 'none' },
+  profile: { flexDirection: 'row', alignItems: 'center', gap: 15, paddingVertical: 15 },
+  avatar: { width: 56, height: 56, borderRadius: 28, overflow: 'hidden', backgroundColor: colors.mint, color: colors.green,
+    fontSize: 22, lineHeight: 56, textAlign: 'center', fontWeight: '700' },
+  headerAction: { minWidth: 58, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
   page: { flex: 1, width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: 20 },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingVertical: 12 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingVertical: 8 },
   back: {
     minHeight: 48, justifyContent: 'center', paddingHorizontal: 18,
     borderRadius: 24, borderWidth: 1, borderColor: '#205c4a',
   },
   backLabel: { fontSize: 17, fontWeight: '600', color: '#205c4a' },
-  title: { flex: 1, fontSize: 24, fontWeight: '700', color: '#172f28' },
+  title: { flex: 1, textAlign: 'center', fontSize: 19, fontWeight: '700', color: '#172f28' },
   content: { gap: 12, paddingTop: 12, paddingBottom: 28 },
-  name: { fontSize: 28, fontWeight: '700', color: '#172f28' },
-  company: { fontSize: 18, color: '#364d41' },
+  name: { fontSize: 24, fontWeight: '700', color: '#172f28' },
+  company: { fontSize: 15, color: '#364d41' },
   secondary: { fontSize: 15, color: '#4f655a' },
-  summary: { gap: 12, paddingVertical: 20 },
-  current: { gap: 8, padding: 14, borderRadius: 10, backgroundColor: '#e2e8e0' },
+  summary: { gap: 12 },
+  current: { gap: 8, paddingBottom: 14, borderBottomWidth: 1, borderColor: colors.line },
   industry: { gap: 12, paddingBottom: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#bdc8be' },
   industryRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' },
   change: { minHeight: 44, justifyContent: 'center' },
-  save: { backgroundColor: '#205c4a' },
+  save: { backgroundColor: colors.green },
   saveLabel: { color: '#fff', fontWeight: '600', fontSize: 17 },
   error: { color: '#96342b', fontSize: 15 },
   sectionTitle: { fontSize: 19, fontWeight: '600', color: '#172f28' },
@@ -638,6 +617,6 @@ const styles = StyleSheet.create({
     gap: 12, paddingVertical: 12, borderTopWidth: StyleSheet.hairlineWidth, borderColor: '#bdc8be',
   },
   pressed: { backgroundColor: '#e1e9e2' },
-  expanded: { gap: 8, paddingBottom: 16 },
+
   photo: { width: '100%', height: 280, backgroundColor: '#e2e8e0', borderRadius: 8 },
 });
