@@ -18,6 +18,7 @@ import { normalizeIndustry, type CardInfo, type Edit } from './cardInfo';
 import { DetailEditor } from './DetailEditor';
 import { IndustryChoices } from './IndustryChoices';
 import { AiProgress } from './AiProgress';
+import { SharingEditor } from './SharingEditor';
 import type { Result } from './processing';
 
 type AccountProps = { session: Session; expired: () => void };
@@ -340,6 +341,8 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
     add={() => { setNotice(''); setMode('add'); }}
     select={id => { setMeetingId(id); setNotice(''); scroll.current?.scrollTo({ y: 0 }); }}>
     {missing && <Text accessibilityRole="alert" style={styles.error}>元の会話を確認できませんでした。</Text>}
+    {!!card.serverCardId && !!meeting?.id && !card.shared && !card.isSample &&
+      <SharingEditor session={session} expired={expired} conversation={meeting.id} saving={saving} setSaving={setSaving} />}
     {!!card.serverCardId && !!meeting?.id && !!(meeting.recording_count || meeting.recordings?.length || meeting.audio_url) &&
       <AiProgress session={session} expired={expired} disabled={saving} showResult={false} onResult={history.reflectResult}
         target={{ kind: 'conversation', id: meeting.id, cardId: card.serverCardId }} />}

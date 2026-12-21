@@ -107,6 +107,8 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     const header = options.headers.Authorization;
     assert(['Bearer test-a', 'Bearer test-b'].includes(header));
     const who = header.slice(-1);
+    if (pathname === '/teams/me') return reply(404,{detail:'チームに入っていません'});
+    if (pathname.endsWith('/sharing')) return reply(200,{share_scope:'private',recording_share_scope:'private'});
     if (pathname.startsWith('/people/')) {
       const id = Number(pathname.split('/')[2]);
       const cards = personCards.filter(card => card.person_id === id);
@@ -391,7 +393,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       if (name.endsWith('RegistrationScreen')) return {RegistrationScreen: 'RegistrationScreen'};
       if (name.endsWith('.png')) return 1;
       const relative = path.join(path.dirname(file), name);
-      return load(relative + (/AccountGate|CardDetailScreen|CardFilterScreen|MailDraftScreen|PersonLinkScreen|ParticipantPicker|IndustryChoices|CardInfoEditor|DetailEditor|ConversationForm|ConversationDetails|ConversationTags|NextActions|Recordings|ExportScreen|ServerCardDeletion|SyncScreen|AiProgress/.test(name) ? '.tsx' : '.ts'));
+      return load(relative + (fs.existsSync(path.join(__dirname, '..', relative + '.tsx')) ? '.tsx' : '.ts'));
     }
     vm.runInNewContext(js, {exports: output, require: resolve, fetch: fetchApi, process: {env}, __DEV__: true,
       URL, TypeError, Error, FormData, AbortController, setTimeout, clearTimeout});
@@ -436,6 +438,12 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   assert.equal(cards().filter(card => card.name === '確定済み').length, 1);
   assert(!cards().some(card => card.name.startsWith('読み取り下書き-')));
   assert(cards().some(card => card.note === 'Aの記録'));
+  await t.test('team screen distinguishes nonmembers and returns to the same account', async () => {
+    await press('社内共有');
+    assert(hasText('チームに所属していません') && hasText('チームを作成'));
+    await press('戻る');
+    assert(cards().some(card => card.note === 'Aの記録'));
+  });
   const keyword = '氏名・会社名・会話で検索';
   const hit = (id, conversation_id, text, kind='summary') => ({
     card:{id}, similarity:0.8, match:{kind,text,conversation_id},
@@ -900,6 +908,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   });
   await press('開く');
   assert(hasText('初回のメモ') && hasText('初回の要約'));
+  assert(hasText('自分のみ（録音・文字起こしも非公開）'));
   assert(!hasText('再会のメモ'));
   await t.test('draft the selected conversation only, edit and copy without saving or sending', async () => {
     await press('他の要約');
@@ -1465,6 +1474,9 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     await restart();
     await press('未割当');
     assert(hasText('相談メモ'));
+    await press('共有範囲を確認');
+    assert(hasText('自分のみ（録音・文字起こしも非公開）'));
+    await press('共有範囲を閉じる');
     await press('参加者を割り当てる');
     await press('残す名刺');
     await press('参加者を保存');

@@ -6,6 +6,7 @@ import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
 import { UnassignedConversations } from './src/ServerCardDeletion';
 import { SyncScreen } from './src/SyncScreen';
+import { TeamScreen } from './src/TeamScreen';
 import { syncLabel } from './src/cloudSync';
 import { PendingActions, pendingActions, type ActionManager } from './src/NextActions';
 import { ExportScreen } from './src/ExportScreen';
@@ -102,6 +103,7 @@ function AccountList({ session, signOut, expired }: {
   const [showPending, setShowPending] = useState(false);
   const [showUnassigned, setShowUnassigned] = useState(false);
   const [showSync, setShowSync] = useState(false);
+  const [showTeam, setShowTeam] = useState(false);
   const [hasServerList, setHasServerList] = useState(false);
   const [actions, setActions] = useState<ActionManager['items']>([]);
   const [actionError, setActionError] = useState(false);
@@ -350,7 +352,8 @@ function AccountList({ session, signOut, expired }: {
       <SafeAreaView style={styles.screen}>
         <StatusBar barStyle="dark-content" />
         <View style={styles.page}>
-          {showSync ? <SyncScreen records={localCards.flatMap(card => card.record ? [card.record] : [])} people={people} links={personLinks}
+          {showTeam ? <TeamScreen session={session} expired={expired} close={() => setShowTeam(false)} />
+          : showSync ? <SyncScreen records={localCards.flatMap(card => card.record ? [card.record] : [])} people={people} links={personLinks}
             session={session} expired={expired} reload={reloadRecords}
             update={saved => {
               if (saved.serverCardId && !byServerId.has(saved.serverCardId)) {
@@ -367,7 +370,10 @@ function AccountList({ session, signOut, expired }: {
           : showPending ? !selectedCard && <PendingActions rows={pending} manager={manager}
             close={() => setShowPending(false)} open={target => setSelected(target)} /> : <>
           <View style={styles.account}>
-            <Text numberOfLines={1} style={styles.accountEmail}>{session.email}</Text>
+            <Text numberOfLines={2} style={styles.accountEmail}>{session.email}</Text>
+            <Pressable accessibilityRole="button" style={styles.retry} onPress={() => { setNotice(''); setShowTeam(true); }}>
+              <Text style={styles.exportLabel}>社内共有</Text>
+            </Pressable>
             <Pressable accessibilityRole="button" onPress={signOut} style={styles.retry}><Text>サインアウト</Text></Pressable>
           </View>
           <View style={styles.titleRow}>

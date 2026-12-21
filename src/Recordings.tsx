@@ -37,8 +37,8 @@ function duration(seconds: number) {
   return Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
 }
 
-export function Recordings({ session, expired, audioId, clips, recordings }: {
-  session: Session; expired: () => void; audioId?: number; clips?: AudioClip[]; recordings?: Recording[];
+export function Recordings({ session, expired, audioId, teamAudioId, clips, recordings }: {
+  session: Session; expired: () => void; audioId?: number; teamAudioId?: number; clips?: AudioClip[]; recordings?: Recording[];
 }) {
   const [index, setIndex] = useState<number>();
   const [failed, setFailed] = useState<number>();
@@ -48,7 +48,8 @@ export function Recordings({ session, expired, audioId, clips, recordings }: {
   const player = useRef<AudioPlayer | null>(null);
   const uri = index === undefined ? undefined : clips?.[index]?.uri;
   const ordered = recordings?.length ? [...recordings].sort((a, b) => a.position - b.position) : undefined;
-  const path = audioId ? '/conversations/' + audioId + '/audio' : index !== undefined ? ordered?.[index]?.audio_url : undefined;
+  const path = teamAudioId ? '/team/conversations/' + teamAudioId + '/audio'
+    : audioId ? '/conversations/' + audioId + '/audio' : index !== undefined ? ordered?.[index]?.audio_url : undefined;
 
   useEffect(() => {
     if (index === undefined) return;
@@ -122,7 +123,7 @@ export function Recordings({ session, expired, audioId, clips, recordings }: {
     setIndex(i);
   }
 
-  const count = audioId ? 1 : ordered?.length ?? clips?.length ?? 0;
+  const count = audioId || teamAudioId ? 1 : ordered?.length ?? clips?.length ?? 0;
   if (!count) return <Text style={styles.label}>録音はありません。</Text>;
   return Array.from({ length: count }, (_, i) => {
     const current = i === index;
