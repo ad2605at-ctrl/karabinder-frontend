@@ -440,6 +440,26 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   assert.equal(cards().filter(card => card.name === '確定済み').length, 1);
   assert(!cards().some(card => card.name.startsWith('読み取り下書き-')));
   assert(cards().some(card => card.note === 'Aの記録'));
+  await t.test('sort by the displayed last meeting even when it belongs to an older card', async () => {
+    const first = personCards.length;
+    personCards.push(
+      {id:81,person_id:801,name:'並び替えA',created_at:'2026-12-01T09:00:00Z',last_met_at:'2026-12-22T09:00:00Z'},
+      {id:82,person_id:801,name:'並び替えA',created_at:'2026-12-05T09:00:00Z'},
+      {id:83,person_id:802,name:'並び替えB',created_at:'2026-12-10T09:00:00Z'});
+    const order = () => Array.from(cards().filter(c => c.name.startsWith('並び替え')), c => [c.name, c.lastMetOn]);
+    const newest = [['並び替えA','2026-12-22'], ['並び替えB','2026-12-10']];
+    try {
+      await restart();
+      assert.deepEqual(order(),newest);
+      await press('新しい順');
+      assert.deepEqual(order(),[...newest].reverse());
+      await press('古い順');
+      assert.deepEqual(order(),newest);
+    } finally {
+      personCards.splice(first);
+      await restart();
+    }
+  });
   await t.test('team screen distinguishes nonmembers and returns to the same account', async () => {
     await press('社内共有');
     assert(hasText('チームに所属していません') && hasText('チームを作成'));
@@ -775,6 +795,11 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
     await type('課題タグで絞り込む',' ＩＴ ');
     await press('適用する');
     assert.equal(cards().length,2);
+    // タグが一致した会話は10月。人物の最新の記録（12月14日）で並べない。
+    await press('新しい順');
+    assert.deepEqual(Array.from(cards(), c => c.lastMetOn), ['2026-10-10','2026-12-10']);
+    await press('古い順');
+    assert.deepEqual(Array.from(cards(), c => c.lastMetOn), ['2026-12-10','2026-10-10']);
     await press('絞込');
     await type('開始日','20261101');
     await type('終了日','20261101');

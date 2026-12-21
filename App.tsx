@@ -217,17 +217,19 @@ function AccountList({ session, signOut, expired }: {
     refreshAfterDelete(message);
   }
   const individual = completed.flatMap(person => person.history?.filter(card => !card.shared) ?? []);
-  const results = filterPeople(cards, query, applied, search.hits);
+  // 通常は人物の最終面談日、絞り込み時は条件に一致した日を表示と並び替えに共用する。
+  const results = filterPeople(cards, query, applied, search.hits).map(({ person, matches }) => {
+    const { card, day, hit } = matches[0];
+    const display = !applied || (hit && hit.rank >= 0 && !hit.day) ? person
+      : { ...card, id: person.id, history: person.history, lastMetOn: day, dateLabel: '一致した日' };
+    return { display, matches };
+  });
   // 検索時は関連度順を維持し、一覧では下書きを先頭に固定する。
   if (oldest && !query.trim()) {
-    results.sort((a, b) => Number(!!b.person.isDraft) - Number(!!a.person.isDraft)
-      || a.matches[0].day.localeCompare(b.matches[0].day));
+    results.sort((a, b) => Number(!!b.display.isDraft) - Number(!!a.display.isDraft)
+      || a.display.lastMetOn.localeCompare(b.display.lastMetOn));
   }
-  const visible = results.map(({ person, matches }) => {
-    const { card, day, hit } = matches[0];
-    if (!applied || (hit && hit.rank >= 0 && !hit.day)) return person;
-    return { ...card, id: person.id, history: person.history, lastMetOn: day, dateLabel: '一致した日' };
-  });
+  const visible = results.map(row => row.display);
   const hasConversation = results.some(row => row.matches.some(match => match.hit));
   const selectedCard = completed.find(card => card.id === selected?.id);
   const pending = pendingActions(actions, completed);
