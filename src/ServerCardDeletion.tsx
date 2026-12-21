@@ -4,6 +4,7 @@ import { conversationDate, type Conversation } from './conversations';
 import { ParticipantPicker, serverOptions } from './ParticipantPicker';
 import type { Person } from './people';
 import { Recordings } from './Recordings';
+import { AiProgress } from './AiProgress';
 import type { ContactCard } from './sampleCards';
 import { ApiError, deleteServerCard, loadUnassigned, Unauthorized, updateServerParticipants, type Session } from './session';
 
@@ -73,6 +74,7 @@ export function UnassignedConversations({ session, expired, close, people, local
   people: Person[]; local: ContactCard[];
 }) {
   const [items, setItems] = useState<Conversation[]>();
+  const [checking, setChecking] = useState<number>();
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -130,7 +132,16 @@ export function UnassignedConversations({ session, expired, close, people, local
       {items?.map(item => <View key={item.id} style={styles.panel}>
         <Text style={styles.body}>会話 #{item.id}　{conversationDate(item.met_at)}</Text>
         {!!item.event_name && <Text style={styles.heading}>{item.event_name}</Text>}
-        {!!item.summary && <Text style={styles.body}>{item.summary}</Text>}
+        {checking !== item.id && !!item.summary && <Text style={styles.body}>{item.summary}</Text>}
+        {!!(item.recording_count || item.audio_url || item.recordings?.length) && <>
+          <Pressable accessibilityRole="button" style={styles.link} accessibilityState={{ expanded: checking === item.id }}
+            onPress={() => setChecking(checking === item.id ? undefined : item.id)}>
+            <Text style={styles.linkText}>{checking === item.id ? 'AI処理を閉じる' : 'AI処理を確認'}</Text>
+          </Pressable>
+          {checking === item.id && <AiProgress session={session} expired={expired} disabled={saving}
+            onResult={value => setItems(rows => rows?.map(row => row.id === value.id ? { ...row, summary: value.summary } : row))}
+            target={{ kind: 'conversation', id: item.id, cardId: null }} />}
+        </>}
         {!!item.note && <Text style={styles.body}>{item.note}</Text>}
         {!!item.recordings?.length ? <Recordings session={session} expired={expired} recordings={item.recordings} />
           : item.audio_url === '/conversations/' + item.id + '/audio' &&

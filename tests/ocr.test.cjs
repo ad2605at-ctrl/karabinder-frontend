@@ -68,7 +68,7 @@ async function setup(t, responses, draft, people = []) {
     const status = typeof response === 'number' ? response : 200;
     return { status, ok: status === 200, json: async () => response };
   }
-  for (const file of ['cardInfo.ts', 'conversations.ts', 'session.ts', 'cardOcr.ts', 'people.ts', 'PersonCandidates.tsx',
+  for (const file of ['cardInfo.ts', 'conversations.ts', 'session.ts', 'processing.ts', 'cardOcr.ts', 'people.ts', 'PersonCandidates.tsx',
     'ParticipantPicker.tsx', 'IndustryChoices.tsx', 'CardInfoEditor.tsx', 'RegistrationScreen.tsx']) {
     const source = fs.readFileSync(path.join(__dirname, '..', 'src', file), 'utf8');
     const js = ts.transpileModule(source, { compilerOptions: {
@@ -248,6 +248,22 @@ test('retry from a draft sends the photo bytes in the Expo multipart file field'
   assert.equal(file.type, 'image/jpeg');
   assert.deepEqual(new Uint8Array(await file.arrayBuffer()), imageBytes);
   assert.equal(screen.field('氏名').value, '見本');
+});
+
+test('save a draft while OCR runs, then retry the same image without uploading again', async t => {
+  const screen = await setup(t, [[], {id: 7}, {}, ({signal}) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(Error('aborted')));
+  })]);
+  await screen.type('会社名', '手入力');
+  await act(async () => { void screen.button('写真から読み取る').props.onPress(); });
+  await screen.press('下書き保存して戻る');
+  assert.equal(screen.saved[0].photoUploaded, true);
+  const next = await setup(t, [{status:'failed'}, {status:'queued'},
+    {status:'done',draft:{name:'再読込',company:'候補'}}],screen.saved[0]);
+  await next.press('写真から読み取る');
+  assert.deepEqual(next.calls.map(call=>call.path),['/cards/7/ocr','/cards/7/ocr/retry','/cards/7/ocr']);
+  assert.equal(next.field('氏名').value,'再読込');
+  assert.equal(next.field('会社名').value,'手入力');
 });
 
 test('failed OCR allows manual completion after checking the required name', async t => {

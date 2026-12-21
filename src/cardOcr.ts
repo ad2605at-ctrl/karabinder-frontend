@@ -1,4 +1,5 @@
 import { File } from 'expo-file-system';
+import { getProgress, retryStep } from './processing';
 import { bearer, personIdOf, request, type Session } from './session';
 import { normalizeIndustry, pendingNamePrefix, type CardInfo } from './cardInfo';
 
@@ -43,17 +44,18 @@ function waitForWorker(signal: AbortSignal) {
   });
 }
 
-export async function readOcr(session: Session, cardId: number, signal: AbortSignal): Promise<CardInfo> {
+export async function readOcr(session: Session, cardId: number, signal: AbortSignal, retryFailed = false): Promise<CardInfo> {
+  const target = { kind: 'ocr' as const, id: cardId };
   const deadline = Date.now() + 180000;
   while (!signal.aborted && Date.now() < deadline) {
-    const { status, draft } = await request(`/cards/${cardId}/ocr`, { headers: bearer(session.token), signal });
-    if (status === 'done' && draft) {
-      return {
-        name: draft.name ?? '', company: draft.company ?? '', department: draft.department ?? '',
-        job_title: draft.job_title ?? '', phone: draft.phone ?? '', email: draft.email ?? '',
-      };
+    const { steps: [step], draft } = await getProgress(session, target, signal);
+    if (draft) return draft;
+    if (retryFailed && step.retryable) {
+      await retryStep(session, target, step, signal);
+    } else if (step.status === 'failed') {
+      throw new Error('読み取りに失敗しました。');
     }
-    if (status !== 'queued' && status !== 'running') throw new Error('読み取りに失敗しました。');
+    retryFailed = false;
     await waitForWorker(signal);
   }
   throw new Error('読み取りが時間内に完了しませんでした。');

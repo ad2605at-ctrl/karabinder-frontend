@@ -11,6 +11,7 @@ export type Conversation = {
   recording_count?: number;
   recordings?: Recording[];
   pain_points?: string[];
+  transcript?: string | null;
   met_at: string;
   event_name?: string | null;
   summary?: string | null;
@@ -99,6 +100,7 @@ export function isConversation(value: unknown): value is Conversation {
       clip.audio_url === '/conversations/' + item.id + '/recordings/' + clip.id))) &&
     (item.participant_card_ids === undefined || isCardIdList(item.participant_card_ids)) &&
     (item.note == null || typeof item.note === 'string') &&
+    (item.transcript == null || typeof item.transcript === 'string') &&
     (item.tags === undefined || isTagList(item.tags)) &&
     (item.pain_points === undefined || (Array.isArray(item.pain_points) &&
       item.pain_points.every(point => typeof point === 'string'))) &&
