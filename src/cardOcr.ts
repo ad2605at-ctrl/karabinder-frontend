@@ -1,4 +1,4 @@
-import { File } from 'expo-file-system';
+import { File } from './fileStore';
 import { getProgress, retryStep } from './processing';
 import { bearer, personIdOf, request, type Session } from './session';
 import { normalizeIndustry, pendingNamePrefix, type CardInfo } from './cardInfo';

@@ -1,4 +1,4 @@
-import { Directory, File, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from './fileStore';
 import type { PersonLink } from './people';
 import { isConversation, newestFirst, parseMeeting, validTag, type Conversation, type NewConversation } from './conversations';
 import { emptyCardInfo, isCardInfo, normalizeIndustry, type CardInfo, type Edit } from './cardInfo';

@@ -52,7 +52,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const scopeReads = [];
   const modules = new Map();
   const stateListeners = new Set();
-  const native = { StyleSheet: {create: value => value}, AppState: {addEventListener: (_, fn) => {
+  const native = { StyleSheet: {create: value => value}, useWindowDimensions: () => ({ width: 390, height: 844 }), AppState: {addEventListener: (_, fn) => {
     stateListeners.add(fn);
     return { remove: () => stateListeners.delete(fn) };
   }} };
@@ -316,9 +316,13 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       }};
       if (name === 'csv-parse/browser/esm/sync') return require(name);
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
-      if (name === 'expo-secure-store') return store;
+      if (name.endsWith('/secureStore')) return {
+        saveSecret: (key, value) => store.setItemAsync(key, value),
+        readSecret: key => store.getItemAsync(key),
+        removeSecret: key => store.deleteItemAsync(key),
+      };
       if (name === 'expo-audio') return audio;
-      if (name === 'expo-file-system') return {File:CacheFile, Paths:{cache:'cache/'}};
+      if (name.endsWith('/fileStore')) return {File:CacheFile, Paths:{cache:'cache/'}};
       if (name === 'expo/fetch') return {fetch:fetchApi};
       if (name === 'expo-crypto') return {randomUUID:() => 'uuid', CryptoDigestAlgorithm: {SHA256: 'sha256'},
         digestStringAsync: async (algorithm, value) => createHash(algorithm).update(value).digest('hex')};

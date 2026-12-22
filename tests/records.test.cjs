@@ -64,7 +64,7 @@ function setup(t) {
       syncClient(request) {
         const modules = new Map([
           ['./records', output], ['./cardInfo',info], ['./conversations',conversations],
-          ['expo-file-system',{File}], ['expo-crypto',require('node:crypto')],
+          ['./fileStore',{File}], ['expo-crypto',require('node:crypto')],
           ['./session',{ ApiError, request, bearer: token => ({Authorization:'Bearer '+token}), personIdOf: card=>card.person_id }],
         ]);
         function resolve(name) {

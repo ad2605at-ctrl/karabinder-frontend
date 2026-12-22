@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 import { randomUUID } from 'expo-crypto';
-import { File, Paths } from 'expo-file-system';
+import { File, Paths } from './fileStore';
 import { fetch } from 'expo/fetch';
 import type { AudioClip } from './records';
 import type { Recording } from './conversations';

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { FlatList, Image, Pressable, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { CardOutlines, colors, Icon } from './src/Design';
+import { useListLayout } from './src/layout';
 import { randomUUID } from 'expo-crypto';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
@@ -92,6 +93,7 @@ export default function App() {
 function AccountList({ session, signOut, expired }: {
   session: Session; signOut: () => void; expired: () => void;
 }) {
+  const { columns, pageWidth } = useListLayout();
   const list = useRef<FlatList<ContactCard>>(null);
   const [menu, setMenu] = useState<'account' | 'more'>();
   const [draftsOnly, setDraftsOnly] = useState(false);
@@ -377,7 +379,7 @@ function AccountList({ session, signOut, expired }: {
     <>
       <SafeAreaView style={[styles.screen, directory && { backgroundColor: colors.hero }]} edges={directory ? ['top', 'left', 'right'] : undefined}>
         <StatusBar barStyle={directory && !selectedCard && !registrationOpen && !filterOpen && !exportOpen ? 'light-content' : 'dark-content'} />
-        <View style={[styles.page, directory && styles.directory]}>
+        <View style={[styles.page, { maxWidth: pageWidth }, directory && styles.directory]}>
           {showTeam ? <TeamScreen session={session} expired={expired} close={() => setShowTeam(false)} />
           : showSync ? <SyncScreen records={localCards.flatMap(card => card.record ? [card.record] : [])} people={people} links={personLinks}
             session={session} expired={expired} reload={reloadRecords}
@@ -490,6 +492,15 @@ function AccountList({ session, signOut, expired }: {
           </View>
           <FlatList
             ref={list}
+            // numColumns を変えるときは作り直しが要るので、key に入れる。
+            // 作り直しでスクロール位置は先頭に戻る。見ていた位置を覚えて
+            // scrollToIndex で戻す方法を試したが、カードの高さが画像の有無で
+            // まちまちなため getItemLayout を書けず、まだ描画していない件を
+            // 指すと "scrollToIndex out of range" になった。
+            // 高さを揃えるまでは、先頭に戻る方を受け入れる。
+            key={columns}
+            numColumns={columns}
+            columnWrapperStyle={columns > 1 ? styles.columnWrapper : undefined}
             data={visible}
             keyboardDismissMode="on-drag"
             keyboardShouldPersistTaps="handled"
@@ -497,7 +508,7 @@ function AccountList({ session, signOut, expired }: {
             renderItem={({ item, index }) => {
               const match = results[index]?.matches[0];
               const hit = match?.hit;
-              return <CardRow card={item} excerpt={hit && hit.label + '　' + hit.text} onPress={() => {
+              const row = <CardRow card={item} excerpt={hit && hit.label + '　' + hit.text} onPress={() => {
                 if (item.isDraft) {
                   const draft = records.find(record => record.id === item.id);
                   const participants = participantIndex(people, personLinks);
@@ -509,6 +520,11 @@ function AccountList({ session, signOut, expired }: {
                   setSelected({ id: item.id, cardId: applied || hit ? match?.card.id : undefined, meetingId: match?.meetingId });
                 }
               }} />;
+              // 多カラムのときは、各行で 1 枚ぶんの幅に収める。
+              // flex: 1 にすると、最終行に 1 枚だけ残ったとき全幅に広がってしまう。
+              return columns > 1
+                ? <View style={[styles.column, { flexBasis: `${100 / columns}%` }]}>{row}</View>
+                : row;
             }}
             ListEmptyComponent={loading || search.busy || search.error ? undefined : (
               <Text accessibilityLiveRegion="polite" style={styles.empty}>
@@ -623,6 +639,10 @@ function AccountList({ session, signOut, expired }: {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#f8f7f1' },
   page: { flex: 1, width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: 20 },
+  // maxWidth は画面の広さで上書きする（src/layout.ts）
+  columnWrapper: { gap: 9 },
+  // flexBasis は描画時にカラム数から決める（App.tsx の renderItem）
+  column: { flexGrow: 0, flexShrink: 1 },
   directory: { backgroundColor: colors.paper, paddingHorizontal: 16 },
   hero: { overflow: 'hidden', backgroundColor: colors.hero, marginHorizontal: -16, paddingHorizontal: 18, paddingTop: 6, paddingBottom: 16, gap: 14 },
   notice: { marginTop: 8, padding: 10, backgroundColor: colors.mint, color: colors.green, borderRadius: 10, overflow: 'hidden' },
@@ -658,7 +678,11 @@ const styles = StyleSheet.create({
   date: { fontSize: 13, color: colors.dim, fontVariant: ['tabular-nums'], flexShrink: 1 },
   name: { fontSize: 19, color: colors.ink, fontWeight: '700', flexShrink: 1 },
   company: { fontSize: 15, color: '#465f56', marginBottom: 3 },
-  thumbnail: { width: 82, aspectRatio: 1.7, borderRadius: 5, borderWidth: StyleSheet.hairlineWidth, borderColor: '#cedad3' },
+  // 高さを aspectRatio ではなく実数で持つ理由:
+  //   web では aspectRatio が効かず、画像の原寸の高さ（240px）がそのまま使われ、
+  //   画像つきのカードだけ極端に高くなっていた。82 / 1.7 ≒ 48 を直接書く。
+  //   native では計算結果が同じなので、見え方は変わらない。
+  thumbnail: { width: 82, height: 48, borderRadius: 5, borderWidth: StyleSheet.hairlineWidth, borderColor: '#cedad3' },
   empty: { marginTop: 36, textAlign: 'center', fontSize: 16, color: colors.dim },
   footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', backgroundColor: '#fff',
     marginHorizontal: -16, paddingHorizontal: 4, paddingVertical: 9, borderTopWidth: 1, borderColor: colors.line },

@@ -82,6 +82,7 @@ test('registration, drafts, candidates, participant changes and deletion', async
     View:'View',Text:'Text',Pressable:'Pressable',Modal:'Modal',Image:'Image',
     StatusBar:'StatusBar',TextInput:'TextInput',ScrollView:'ScrollView',KeyboardAvoidingView:'KeyboardAvoidingView',
     Platform:{OS:'ios'},StyleSheet:{create:x=>x,absoluteFill:{},hairlineWidth:1},
+    useWindowDimensions:()=>({width:390,height:844}),
     FlatList:({data,renderItem,ListEmptyComponent})=>data.length
       ?React.createElement('List',null,...data.map(item=>React.createElement(React.Fragment,{key:item.id},renderItem({item}))))
       :ListEmptyComponent,
@@ -94,7 +95,7 @@ test('registration, drafts, candidates, participant changes and deletion', async
       compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
     }).outputText;
     function resolve(name){
-      if(name==='expo-clipboard'||name==='expo-file-system'||name==='expo-sharing'||name==='expo/fetch')return {};
+      if(name==='expo-clipboard'||name.endsWith('/fileStore')||name==='expo-sharing'||name==='expo/fetch')return {};
       if(name==='csv-parse/browser/esm/sync')return require(name);
       if(name==='react')return React;
       if(name==='react/jsx-runtime')return require('react/jsx-runtime');
