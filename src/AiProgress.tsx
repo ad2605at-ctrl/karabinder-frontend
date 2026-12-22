@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { contactFields, type CardInfo } from './cardInfo';
 import { getProgress, getResult, retryStep, type Progress, type Result, type Step, type Target } from './processing';
-import { ApiError, Unauthorized, type Session } from './session';
+import { ApiError, loadCardHistory, Unauthorized, type CardHistory, type Session } from './session';
 
 const label = { ocr: '名刺の読み取り（OCR）', transcription: '文字起こし', summary: '要約',
   pain_points: '課題の抽出', classification: '業界・タグの推定' };
@@ -13,6 +13,7 @@ const status = { queued: '待機中', running: '処理中', done: '完了', fail
 type Props = {
   session: Session; expired: () => void; target: Target;
   review?: (draft: CardInfo) => void; onResult?: (value: Result) => void; disabled?: boolean;
+  onClassified?: (detail: CardHistory) => void;
   showResult?: boolean;
 };
 
@@ -22,15 +23,19 @@ export function AiProgress(props: Props) {
   return <Panel key={[session.accountKey, target.kind, target.id, String(card)].join('/')} {...props} />;
 }
 
-function Panel({ session, target, expired, review, onResult, disabled, showResult = true }: Props) {
+function Panel({ session, target, expired, review, onResult, onClassified, disabled, showResult = true }: Props) {
   const [progress, setProgress] = useState<Progress>();
   const [result, setResult] = useState<Result>();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const refresh = useRef<(step?: Step) => void>(() => {});
-  const callbacks = useRef({ expired, onResult });
-  useEffect(() => { callbacks.current = { expired, onResult }; });
+  const [autoTags, setAutoTags] = useState<string[]>();
+  const [tagsFailed, setTagsFailed] = useState(false);
+  const saveVersion = useRef(0);
+  useEffect(() => { saveVersion.current++; }, [disabled]);
+  const callbacks = useRef({ expired, onResult, onClassified, disabled });
+  useEffect(() => { callbacks.current = { expired, onResult, onClassified, disabled }; });
   // Panelはアカウント・対象・表示元の名刺が変わると作り直す。
   useEffect(() => {
     const controller = new AbortController();
@@ -80,11 +85,41 @@ function Panel({ session, target, expired, review, onResult, disabled, showResul
         const done = next.steps.filter(row => row.status === 'done').map(row => row.name + row.attempt).join('/');
         if (target.kind === 'conversation' && done && done !== previous) {
           readingResult = true;
+          const version = saveVersion.current;
           const value = await getResult(session, target, signal);
           if (signal.aborted) return;
           previous = done;
           setResult(value);
+          if (callbacks.current.disabled || version !== saveVersion.current) {
+            // 保存中の古い結果が、確定した手動変更を上書きしないように再取得する。
+            previous = '';
+            more = true;
+            return;
+          }
           callbacks.current.onResult?.(value);
+          // 会話の課題タグは上の結果に含まれる。名刺共通の自動タグだけ表示中の名刺から補う。
+          if (target.cardId && callbacks.current.onClassified &&
+              next.steps.some(row => row.name === 'classification' && row.status === 'done')) {
+            try {
+              const detail = await loadCardHistory(session, target.cardId, signal);
+              if (signal.aborted) return;
+              setAutoTags(detail.autoTags);
+              setTagsFailed(false);
+              if (!callbacks.current.disabled && version === saveVersion.current) {
+                callbacks.current.onClassified?.(detail);
+              } else {
+                previous = '';
+                more = true;
+              }
+            } catch (reason) {
+              if (signal.aborted) return;
+              if (reason instanceof Unauthorized) throw reason;
+              setTagsFailed(true);
+            }
+          } else {
+            setAutoTags(undefined);
+            setTagsFailed(false);
+          }
         } else if (!done) {
           previous = '';
           setResult(undefined);
@@ -143,6 +178,12 @@ function Panel({ session, target, expired, review, onResult, disabled, showResul
     {progress?.steps.some(row => row.status === 'blocked') &&
       <Text style={styles.hint}>未開始の工程は録音の送信状況や前の工程を確認してください。</Text>}
     {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+    {progress?.steps.some(row => row.name === 'classification' && row.status === 'done') && (
+      tagsFailed ? <Text style={styles.error}>名刺の自動タグを取得できませんでした。「状態を更新」で再確認できます。</Text> :
+      autoTags && <Text selectable style={styles.hint}>{autoTags.length
+        ? '名刺の自動タグ（全会話共通）　' + autoTags.map(name => '#' + name).join('　')
+        : 'この名刺の自動タグはありません。'}</Text>
+    )}
     {draft && <>
       <Text style={styles.hint}>読み取り候補です。名刺の内容は自動で変更されません。</Text>
       {fields.map(({ key, label }) => <Text selectable key={key} style={styles.text}>{label}　{draft[key]}</Text>)}
@@ -160,6 +201,9 @@ function Panel({ session, target, expired, review, onResult, disabled, showResul
     </>}
     {showResult && progress && result && <>
       {!!result.summary && <Text selectable style={styles.text}>要約　{result.summary}</Text>}
+      {!!result.tags?.length && <Text selectable style={styles.text}>
+        会話の課題タグ　{result.tags.map(tag => '#' + tag.name).join('　')}
+      </Text>}
       {!!result.transcript && <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }}
         style={styles.button} onPress={() => setOpen(!open)}>
         <Text style={styles.link}>{open ? '文字起こし原文を閉じる' : '文字起こし原文を表示'}</Text>

@@ -167,6 +167,7 @@ export type CardHistory = {
   info: CardInfo;
   industry: string;
   tags: string[];
+  autoTags: string[];
   conversations: Conversation[];
   notes: { id: number; body: string }[];
 };
@@ -179,9 +180,9 @@ function serverInfo(card: Record<string, string | null>): CardInfo {
   };
 }
 
-function cardTags(tags: unknown): string[] {
+function cardTags(tags: unknown, autoOnly = false): string[] {
   return Array.isArray(tags) ? tags.flatMap(tag =>
-    typeof tag?.name === 'string' && validTag(tag.name) ? [tag.name] : []) : [];
+    typeof tag?.name === 'string' && validTag(tag.name) && (!autoOnly || tag.source === 'auto') ? [tag.name] : []) : [];
 }
 
 export async function loadMeetingDates(session: Session, cardId: number, signal?: AbortSignal) {
@@ -235,6 +236,7 @@ export async function loadCardHistory(session: Session, id: number, signal?: Abo
   }
   return { info: serverInfo(detail), industry: normalizeIndustry(detail.industry),
     tags: cardTags(detail.tags),
+    autoTags: cardTags(detail.tags, true),
     conversations: detail.conversations.sort(newestFirst), notes: detail.notes };
 }
 

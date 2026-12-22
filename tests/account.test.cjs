@@ -217,7 +217,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
       const steps = Object.fromEntries(['transcription','summary','pain_points','classification']
         .map(key => [key, {status:'skipped',attempt:0,retryable:false}]));
       if (aiComplete) {
-        steps.transcription = steps.summary = {status:'done',attempt:1,retryable:false};
+        steps.transcription = steps.summary = steps.classification = {status:'done',attempt:1,retryable:false};
       }
       return reply(200, {conversation_id:Number(pathname.split('/')[2]),steps});
     }
@@ -1157,9 +1157,22 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   await t.test('AI completion updates the summary and already open transcript only on their meeting', async () => {
     await press('文字起こし原文');
     assert(hasText('展示会の原文'));
+      await press('タグを編集');
+      conversations[0].tags.push({id:901,name:'自動見積'});
+      cardTags.push({id:901,name:'自動見積',source:'auto'});
     aiComplete = true;
     await press('状態を更新');
     assert(hasText('完了した要約33') && hasText('確定した原文33'));
+      assert(hasText('名刺の自動タグ（全会話共通）　#名刺の候補　#自動見積'));
+      await press('タグを保存');
+      assert(hasText('自動見積'));
+      assert.equal(tagWrites.length,0);
+      await press('タグを編集');
+      await press('自動見積');
+      await press('タグを保存');
+      assert.deepEqual(tagWrites.splice(0),[['DELETE','/conversations/21/tags/901']]);
+      assert(!conversations[0].tags.some(tag=>tag.name==='自動見積'));
+      assert(cardTags.some(tag=>tag.name==='自動見積'));
     await press('他の要約');
     assert(!hasText('完了した要約33') && !hasText('確定した原文33'));
     aiComplete = false;
