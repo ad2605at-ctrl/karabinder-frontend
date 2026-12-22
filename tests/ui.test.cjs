@@ -82,6 +82,7 @@ test('registration, drafts, candidates, participant changes and deletion', async
     View:'View',Text:'Text',Pressable:'Pressable',Modal:'Modal',Image:'Image',
     StatusBar:'StatusBar',TextInput:'TextInput',ScrollView:'ScrollView',KeyboardAvoidingView:'KeyboardAvoidingView',
     Platform:{OS:'ios'},StyleSheet:{create:x=>x,absoluteFill:{},hairlineWidth:1},
+    useWindowDimensions:()=>({width:390,height:844}),
     FlatList:({data,renderItem,ListEmptyComponent})=>data.length
       ?React.createElement('List',null,...data.map(item=>React.createElement(React.Fragment,{key:item.id},renderItem({item}))))
       :ListEmptyComponent,

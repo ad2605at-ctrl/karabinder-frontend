@@ -37,7 +37,7 @@ class File {
 // Exercise the registration screen and HTTP adapter together. Stub only native bridges and I/O.
 async function setup(t, responses, draft, people = []) {
   const calls = [], snapshots = [], saved = [];
-  const native = { StyleSheet: { create: value => value }, Platform: { OS: 'ios' } };
+  const native = { StyleSheet: { create: value => value }, useWindowDimensions: () => ({ width: 390, height: 844 }), Platform: { OS: 'ios' } };
   for (const tag of ['Text', 'TextInput', 'View', 'Image', 'StatusBar', 'Modal', 'Pressable', 'ScrollView', 'KeyboardAvoidingView']) {
     native[tag] = tag;
   }

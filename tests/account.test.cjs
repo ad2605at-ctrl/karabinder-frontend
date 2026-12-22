@@ -52,7 +52,7 @@ test('sign-in, session restore, sign-out, account switching and invalid sessions
   const scopeReads = [];
   const modules = new Map();
   const stateListeners = new Set();
-  const native = { StyleSheet: {create: value => value}, AppState: {addEventListener: (_, fn) => {
+  const native = { StyleSheet: {create: value => value}, useWindowDimensions: () => ({ width: 390, height: 844 }), AppState: {addEventListener: (_, fn) => {
     stateListeners.add(fn);
     return { remove: () => stateListeners.delete(fn) };
   }} };

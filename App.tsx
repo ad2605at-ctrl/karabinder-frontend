@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { FlatList, Image, Pressable, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { CardOutlines, colors, Icon } from './src/Design';
+import { useListLayout } from './src/layout';
 import { randomUUID } from 'expo-crypto';
 import { RegistrationScreen } from './src/RegistrationScreen';
 import { CardDetailScreen } from './src/CardDetailScreen';
@@ -92,6 +93,7 @@ export default function App() {
 function AccountList({ session, signOut, expired }: {
   session: Session; signOut: () => void; expired: () => void;
 }) {
+  const { columns, pageWidth } = useListLayout();
   const list = useRef<FlatList<ContactCard>>(null);
   const [menu, setMenu] = useState<'account' | 'more'>();
   const [draftsOnly, setDraftsOnly] = useState(false);
@@ -377,7 +379,7 @@ function AccountList({ session, signOut, expired }: {
     <>
       <SafeAreaView style={[styles.screen, directory && { backgroundColor: colors.hero }]} edges={directory ? ['top', 'left', 'right'] : undefined}>
         <StatusBar barStyle={directory && !selectedCard && !registrationOpen && !filterOpen && !exportOpen ? 'light-content' : 'dark-content'} />
-        <View style={[styles.page, directory && styles.directory]}>
+        <View style={[styles.page, { maxWidth: pageWidth }, directory && styles.directory]}>
           {showTeam ? <TeamScreen session={session} expired={expired} close={() => setShowTeam(false)} />
           : showSync ? <SyncScreen records={localCards.flatMap(card => card.record ? [card.record] : [])} people={people} links={personLinks}
             session={session} expired={expired} reload={reloadRecords}
@@ -490,6 +492,10 @@ function AccountList({ session, signOut, expired }: {
           </View>
           <FlatList
             ref={list}
+            // numColumns を変えるときは作り直しが要るので、key に入れる
+            key={columns}
+            numColumns={columns}
+            columnWrapperStyle={columns > 1 ? styles.columnWrapper : undefined}
             data={visible}
             keyboardDismissMode="on-drag"
             keyboardShouldPersistTaps="handled"
@@ -497,7 +503,7 @@ function AccountList({ session, signOut, expired }: {
             renderItem={({ item, index }) => {
               const match = results[index]?.matches[0];
               const hit = match?.hit;
-              return <CardRow card={item} excerpt={hit && hit.label + '　' + hit.text} onPress={() => {
+              const row = <CardRow card={item} excerpt={hit && hit.label + '　' + hit.text} onPress={() => {
                 if (item.isDraft) {
                   const draft = records.find(record => record.id === item.id);
                   const participants = participantIndex(people, personLinks);
@@ -509,6 +515,8 @@ function AccountList({ session, signOut, expired }: {
                   setSelected({ id: item.id, cardId: applied || hit ? match?.card.id : undefined, meetingId: match?.meetingId });
                 }
               }} />;
+              // 多カラムのときは、各行が同じ幅を分け合うようにする
+              return columns > 1 ? <View style={styles.column}>{row}</View> : row;
             }}
             ListEmptyComponent={loading || search.busy || search.error ? undefined : (
               <Text accessibilityLiveRegion="polite" style={styles.empty}>
@@ -623,6 +631,9 @@ function AccountList({ session, signOut, expired }: {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#f8f7f1' },
   page: { flex: 1, width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: 20 },
+  // maxWidth は画面の広さで上書きする（src/layout.ts）
+  columnWrapper: { gap: 9 },
+  column: { flex: 1 },
   directory: { backgroundColor: colors.paper, paddingHorizontal: 16 },
   hero: { overflow: 'hidden', backgroundColor: colors.hero, marginHorizontal: -16, paddingHorizontal: 18, paddingTop: 6, paddingBottom: 16, gap: 14 },
   notice: { marginTop: 8, padding: 10, backgroundColor: colors.mint, color: colors.green, borderRadius: 10, overflow: 'hidden' },
