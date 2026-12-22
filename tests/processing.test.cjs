@@ -79,6 +79,18 @@ test('polls while active, updates results, and stops on completion', async t=>{
   assert(ui.calls.every(c=>c.headers.Authorization==='Bearer token' && !c.method));
 });
 
+test('sync shows only the current conversation tags after classification, without a client write', async t=>{
+  const running=state('done','done'), done=state('done','done');
+  running.steps.classification.status='running';
+  done.steps.classification.status='done';
+  const ui=await setup(t,[running,{...result,tags:[]},done,{...result,tags:[{id:14,name:'二重入力'}]}],
+    {kind:'conversation',id:12});
+  assert(!ui.has('会話の課題タグ'));
+  await ui.tick();
+  assert(ui.has('会話の課題タグ　#二重入力'));
+  assert(ui.calls.every(c=>!c.method && c.url.startsWith('/conversations/12')));
+});
+
 test('retry sends just the failed step and rechecks after a conflict without duplicate taps', async t=>{
   const ui=await setup(t,[state('done','failed',3),{...result,summary:null},409,state('done','done'),result]);
   assert(!ui.has('文字起こしを再試行'));

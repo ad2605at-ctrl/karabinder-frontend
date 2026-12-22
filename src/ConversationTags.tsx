@@ -22,6 +22,8 @@ export function ConversationTags({ session, expired, card, meeting, cardTags, on
   const confirmed = remote?.map(tag => tag.name) ?? [];
   const saved = local && [...new Set([...confirmed, ...local])];
   const attempted = useRef(new Set<string>());
+  // 編集中にAIや別端末が追加したタグは、未選択でも削除対象に含めない。
+  const baseline = useRef<ConversationTag[]>([]);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [draft, setDraft] = useState<string[]>();
   const [input, setInput] = useState('');
@@ -43,6 +45,7 @@ export function ConversationTags({ session, expired, card, meeting, cardTags, on
   }, [session.accountKey, cardKey, storageId, attempt]);
 
   function edit(value?: string[]) {
+    if (value && !draft) baseline.current = remote ?? [];
     setError('');
     setNotice('');
     setInput('');
@@ -91,7 +94,7 @@ export function ConversationTags({ session, expired, card, meeting, cardTags, on
         onAttached(attach);
         setNotice('名刺にも追加しました。');
       } else if (draft && serverId && remote) {
-        const tags = await saveServerTags(session, serverId, meeting.id, remote, draft, attempted.current);
+        const tags = await saveServerTags(session, serverId, meeting.id, baseline.current, draft, attempted.current);
         onServerTags(tags);
         attempted.current.clear();
         setNeedsRefresh(false);
@@ -182,11 +185,13 @@ export function ConversationTags({ session, expired, card, meeting, cardTags, on
             <Text style={styles.action}>名刺にも追加</Text>
           </Pressable>)}
       </View>)}
-      {!!saved.length && !!card.serverCardId && <Text style={styles.hint}>
+      {!!saved.length && !!card.serverCardId && saved.some(name => !cardTags.includes(name)) && <Text style={styles.hint}>
         「名刺にも追加」を押すと、サーバーでこの名刺の全会話に共通のタグになります。
       </Text>}
     </>}
     {draft && <>
+      {remote?.some(tag => !baseline.current.some(old => old.id === tag.id) && !attempted.current.has(tag.name)) &&
+        <Text style={styles.hint}>編集中に追加されたタグは残ります。外す場合は保存後にもう一度編集してください。</Text>}
       <Text style={styles.hint}>候補をタップして選択・解除します。チェックしたタグだけを保存します。</Text>
       {!!suggestions.length && choices(suggestions)}
       {!!cardOptions.length && <>

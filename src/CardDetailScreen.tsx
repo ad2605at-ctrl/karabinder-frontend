@@ -95,10 +95,15 @@ function useServerHistory(session: Session, id: number | undefined, expired: () 
   return {
     detail: loaded && loaded.id === id ? loaded.detail : undefined,
     setDetail: (detail: CardHistory) => { if (id) setLoaded({ id, detail }); },
+    reflectClassification: ({ autoTags, tags, industry }: CardHistory) => setLoaded(current => {
+      if (!current || current.id !== id) return current;
+      return { ...current, detail: { ...current.detail, autoTags, tags, industry } };
+    }),
     reflectResult: (value: Result) => setLoaded(current => {
       if (!current || current.id !== id) return current;
       const conversations = current.detail.conversations.map(item => item.id === value.id ?
-        { ...item, summary: value.summary, transcript: value.transcript, pain_points: value.pain_points } : item);
+        { ...item, summary: value.summary, transcript: value.transcript, pain_points: value.pain_points,
+          tags: value.tags ?? item.tags } : item);
       return { ...current, detail: { ...current.detail, conversations } };
     }),
     failed, retry: () => setAttempt(value => value + 1),
@@ -328,6 +333,7 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
       <SharingEditor session={session} expired={expired} conversation={meeting.id} saving={saving} setSaving={setSaving} />}
     {!!card.serverCardId && !!meeting?.id && !!(meeting.recording_count || meeting.recordings?.length || meeting.audio_url) &&
       <AiProgress session={session} expired={expired} disabled={saving} showResult={false} onResult={history.reflectResult}
+        onClassified={history.reflectClassification}
         target={{ kind: 'conversation', id: meeting.id, cardId: card.serverCardId }} />}
     {serverIds && <View style={styles.industry}>
       <Text accessibilityRole="header" style={styles.sectionTitle}>会話の参加者</Text>
@@ -539,6 +545,13 @@ export function CardDetailScreen({ card: personCard, onBack, session, expired, s
                         history.setDetail({ ...loaded, industry });
                       } else await saveLocalIndustry(String(card.id), industry);
                     }} />}
+                  {!!loaded?.tags.length && <View style={styles.summary}>
+                    <Text accessibilityRole="header" style={styles.sectionTitle}>名刺の共通タグ</Text>
+                    {loaded.tags.map(name => <Text key={name} selectable style={styles.body}>
+                      {(loaded.autoTags.includes(name) ? 'AI自動　#' : '#') + name}
+                    </Text>)}
+                    <Text style={styles.secondary}>この名刺の全会話に共通です。会話ごとの課題タグは「会話履歴」で確認できます。</Text>
+                  </View>}
                   <Pressable accessibilityRole="button" disabled={saving || (!canRead && !history.failed)}
                     style={styles.sectionButton} onPress={() => setMode('person')}>
                     <Text style={styles.backLabel}>人物の整理</Text>
