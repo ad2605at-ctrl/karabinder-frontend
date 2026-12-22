@@ -117,3 +117,49 @@ test('localStorage が使えないブラウザでは、理由の分かる例外�
   await assert.rejects(() => store.saveSecret('token', 'abc'), /保存できません/);
   assert.equal(await store.readSecret('token'), null);
 });
+
+// --- CSV の書き出し（PC） ---
+
+/** <a download> と Blob を見張る、最小限のブラウザの代わり。 */
+function fakeDocument() {
+  const clicks = [], revoked = [], created = [];
+  const body = { appendChild() {}, removeChild() {} };
+  global.document = {
+    body,
+    createElement: () => {
+      const link = { href: '', download: '', click() { clicks.push({ href: this.href, download: this.download }); }, remove() {} };
+      return link;
+    },
+  };
+  global.Blob = class { constructor(parts, options) { this.parts = parts; this.type = options?.type; created.push(this); } };
+  global.URL = { createObjectURL: blob => { return 'blob:' + blob.parts[0].length; }, revokeObjectURL: url => revoked.push(url) };
+  return { clicks, revoked, created };
+}
+
+test('CSV はブラウザのダウンロードとして保存される', async () => {
+  const seen = fakeDocument();
+  const { shareCsv } = load('csvFile.web.ts');
+  const message = await shareCsv('\uFEFFa,b\r\n1,2\r\n', new AbortController().signal);
+  assert.match(message, /ダウンロード/);
+  assert.equal(seen.clicks.length, 1);
+  assert.match(seen.clicks[0].download, /^karabinder-\d{4}-\d{2}-\d{2}\.csv$/);
+  assert.equal(seen.created[0].type, 'text/csv;charset=utf-8');
+});
+
+test('BOM は makeCsv が付けたものだけで、二重に付かない', async () => {
+  const seen = fakeDocument();
+  const { shareCsv } = load('csvFile.web.ts');
+  await shareCsv('\uFEFFa,b\r\n', new AbortController().signal);
+  const text = seen.created[0].parts[0];
+  assert.equal(text.startsWith('\uFEFF'), true);
+  assert.equal(text.startsWith('\uFEFF\uFEFF'), false);
+});
+
+test('取り消し済みなら、保存を始めない', async () => {
+  const seen = fakeDocument();
+  const { shareCsv } = load('csvFile.web.ts');
+  const controller = new AbortController();
+  controller.abort();
+  assert.equal(await shareCsv('a,b\r\n', controller.signal), '');
+  assert.equal(seen.clicks.length, 0);
+});

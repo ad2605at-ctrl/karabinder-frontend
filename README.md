@@ -49,9 +49,9 @@ npm run web
 | サインイン・サインアウト | ○ |
 | サーバーの名刺・会話の閲覧、検索、絞り込み | ○ |
 | 名刺情報の修正、タグ、次のアクション、共有範囲 | ○ |
+| CSV の書き出し | ○（ブラウザのダウンロードとして保存） |
 | 名刺の撮影、会話の録音 | **×** |
 | 端末内の下書き・未同期の記録 | **×** |
-| CSV の書き出し | **×** |
 
 × の機能はスマホで行ってください。PC は「サーバーに入っているものを見る・直す」ための画面です。
 
@@ -63,6 +63,7 @@ npm run web
 |---|---|
 | `src/secureStore.ts` / `src/secureStore.web.ts` | トークンの保存先。web は `localStorage` |
 | `src/fileStore.ts` / `src/fileStore.web.ts` | 端末内の保存。web は `localStorage` に同じ形で実装 |
+| `src/csvFile.ts` / `src/csvFile.web.ts` | CSV の書き出し。web は Blob を作って `<a download>` で保存 |
 
 末尾が `.web.ts` のファイルは、web のときだけ Metro が自動で選びます。呼ぶ側はプラットフォームを意識しません。
 
