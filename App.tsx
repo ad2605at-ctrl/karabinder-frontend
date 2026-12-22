@@ -678,7 +678,11 @@ const styles = StyleSheet.create({
   date: { fontSize: 13, color: colors.dim, fontVariant: ['tabular-nums'], flexShrink: 1 },
   name: { fontSize: 19, color: colors.ink, fontWeight: '700', flexShrink: 1 },
   company: { fontSize: 15, color: '#465f56', marginBottom: 3 },
-  thumbnail: { width: 82, aspectRatio: 1.7, borderRadius: 5, borderWidth: StyleSheet.hairlineWidth, borderColor: '#cedad3' },
+  // 高さを aspectRatio ではなく実数で持つ理由:
+  //   web では aspectRatio が効かず、画像の原寸の高さ（240px）がそのまま使われ、
+  //   画像つきのカードだけ極端に高くなっていた。82 / 1.7 ≒ 48 を直接書く。
+  //   native では計算結果が同じなので、見え方は変わらない。
+  thumbnail: { width: 82, height: 48, borderRadius: 5, borderWidth: StyleSheet.hairlineWidth, borderColor: '#cedad3' },
   empty: { marginTop: 36, textAlign: 'center', fontSize: 16, color: colors.dim },
   footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', backgroundColor: '#fff',
     marginHorizontal: -16, paddingHorizontal: 4, paddingVertical: 9, borderTopWidth: 1, borderColor: colors.line },
