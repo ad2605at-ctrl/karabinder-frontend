@@ -515,8 +515,11 @@ function AccountList({ session, signOut, expired }: {
                   setSelected({ id: item.id, cardId: applied || hit ? match?.card.id : undefined, meetingId: match?.meetingId });
                 }
               }} />;
-              // 多カラムのときは、各行が同じ幅を分け合うようにする
-              return columns > 1 ? <View style={styles.column}>{row}</View> : row;
+              // 多カラムのときは、各行で 1 枚ぶんの幅に収める。
+              // flex: 1 にすると、最終行に 1 枚だけ残ったとき全幅に広がってしまう。
+              return columns > 1
+                ? <View style={[styles.column, { flexBasis: `${100 / columns}%` }]}>{row}</View>
+                : row;
             }}
             ListEmptyComponent={loading || search.busy || search.error ? undefined : (
               <Text accessibilityLiveRegion="polite" style={styles.empty}>
@@ -633,7 +636,8 @@ const styles = StyleSheet.create({
   page: { flex: 1, width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: 20 },
   // maxWidth は画面の広さで上書きする（src/layout.ts）
   columnWrapper: { gap: 9 },
-  column: { flex: 1 },
+  // flexBasis は描画時にカラム数から決める（App.tsx の renderItem）
+  column: { flexGrow: 0, flexShrink: 1 },
   directory: { backgroundColor: colors.paper, paddingHorizontal: 16 },
   hero: { overflow: 'hidden', backgroundColor: colors.hero, marginHorizontal: -16, paddingHorizontal: 18, paddingTop: 6, paddingBottom: 16, gap: 14 },
   notice: { marginTop: 8, padding: 10, backgroundColor: colors.mint, color: colors.green, borderRadius: 10, overflow: 'hidden' },

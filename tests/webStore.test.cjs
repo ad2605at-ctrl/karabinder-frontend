@@ -101,6 +101,24 @@ test('localStorage が使えないときは、読み書きで落ちない', () =
   assert.deepEqual(directory.list(), []);
 });
 
+test('容量を超えたら、保存できなかったことを呼び出し側に伝える', async () => {
+  fakeWindow();
+  // ブラウザが容量超過で投げる状況を作る
+  global.window.localStorage.setItem = () => { throw new Error('QuotaExceededError'); };
+  const { Directory, File, Paths } = load('fileStore.web.ts');
+  const directory = new Directory(Paths.document, 'e');
+  // 黙って成功したことにせず、理由の分かる例外にする
+  assert.throws(() => directory.create(), /これ以上保存できません/);
+  await assert.rejects(() => new File(Paths.document, 'e', 'x.json').write('{}'),
+    /これ以上保存できません/);
+});
+
+test('localStorage が使えないブラウザでは、保存しようとすると落ちる', () => {
+  global.window = undefined;
+  const { Directory, Paths } = load('fileStore.web.ts');
+  assert.throws(() => new Directory(Paths.document, 'f').create(), /これ以上保存できません/);
+});
+
 test('トークンは保存・読み出し・削除ができる', async () => {
   fakeWindow();
   const store = load('secureStore.web.ts');

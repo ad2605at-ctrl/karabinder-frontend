@@ -34,10 +34,16 @@ function readTree(): Tree {
 
 function writeTree(tree: Tree) {
   try {
+    if (typeof window === 'undefined' || !window.localStorage) throw new Error('localStorage が無い');
     window.localStorage.setItem(STORE_KEY, JSON.stringify(tree));
-  } catch {
-    // 容量超過。閲覧に要るのは小さなテキストだけなので、
-    // ここで落とさず握りつぶす（写真などは元々保存できない）。
+  } catch (cause) {
+    // 保存できなかったことは、握りつぶさずに呼び出し側へ伝える。
+    // 黙って捨てると、下書きやタグが保存されたように見えて、
+    // 読み直したときに消えている（利用者にはエラーも出ない）。
+    throw new Error(
+      'このブラウザではこれ以上保存できません。不要な下書きを消すか、スマホで操作してください。',
+      { cause },
+    );
   }
 }
 
