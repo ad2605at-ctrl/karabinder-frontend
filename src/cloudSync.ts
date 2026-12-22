@@ -1,5 +1,5 @@
 import { randomUUID } from 'expo-crypto';
-import { File } from 'expo-file-system';
+import { File } from './fileStore';
 import { cardFields } from './cardOcr';
 import { emptyCardInfo, isPendingName } from './cardInfo';
 import { isCardIdList, isConversation } from './conversations';

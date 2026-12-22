@@ -94,7 +94,7 @@ test('registration, drafts, candidates, participant changes and deletion', async
       compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
     }).outputText;
     function resolve(name){
-      if(name==='expo-clipboard'||name==='expo-file-system'||name==='expo-sharing'||name==='expo/fetch')return {};
+      if(name==='expo-clipboard'||name.endsWith('/fileStore')||name==='expo-sharing'||name==='expo/fetch')return {};
       if(name==='csv-parse/browser/esm/sync')return require(name);
       if(name==='react')return React;
       if(name==='react/jsx-runtime')return require('react/jsx-runtime');

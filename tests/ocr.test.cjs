@@ -43,10 +43,10 @@ async function setup(t, responses, draft, people = []) {
   }
   const mocks = {
     'react-native-svg': {Svg: 'Svg', Path: 'Path'},
-    'expo-file-system': { File },
+    './fileStore': { File },
     react: React, 'react/jsx-runtime': require('react/jsx-runtime'), 'react-native': native,
     'react-native-safe-area-context': { SafeAreaProvider: 'Provider', SafeAreaView: 'Area' },
-    'expo-camera': {}, 'expo-secure-store': {}, 'expo-crypto': { randomUUID: () => 'new-id' },
+    'expo-camera': {}, './secureStore': {}, 'expo-crypto': { randomUUID: () => 'new-id' },
     './useCardCamera': { useCardCamera: () => ({ photoUri: 'file:///card.jpg', phase: 'idle', message: '', cancel() {} }) },
     './useConversationRecording': { useConversationRecording: save => ({
       savedClips: { current: [] }, message: '', durationMillis: null,

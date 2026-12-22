@@ -43,7 +43,7 @@ async function mount(t, view, respond) {
     './session':{request,ApiError,Unauthorized,bearer:token=>({Authorization:'Bearer '+token}),apiUrl:()=>''},
     'expo-crypto':{randomUUID:()=> 'test'},
     'expo/fetch':{fetch:async(path,options)=>{await request(path,options);return new Response('wav',{headers:{'content-type':'audio/wav'}});}},
-    'expo-file-system':{Paths:{cache:'cache/'},File:class {
+    './fileStore':{Paths:{cache:'cache/'},File:class {
       constructor(){files.push(this);this.uri='cache/test.wav';this.size=3;}
       create(){this.exists=true;}
       writableStream(){return new WritableStream();}

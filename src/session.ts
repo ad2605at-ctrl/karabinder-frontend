@@ -1,5 +1,5 @@
 import * as Crypto from 'expo-crypto';
-import * as SecureStore from 'expo-secure-store';
+import { readSecret, removeSecret, saveSecret } from './secureStore';
 import type { ContactCard } from './sampleCards';
 import type { ConversationHit } from './cardSearch';
 import { includesCard, isCardIdList, isConversation, isTagList, localDay, newestFirst, validTag, type Conversation, type ConversationTag, type NewConversation } from './conversations';
@@ -143,15 +143,13 @@ export async function signIn(email: string, password: string) {
       !Number.isSafeInteger(seconds) || seconds <= 0) throw new Error('認証の応答を読み取れませんでした。');
   const expiresAt = Date.now() + seconds * 1000;
   const session = await identify(token, expiresAt, server);
-  await SecureStore.setItemAsync(keyPrefix + server, JSON.stringify({ token, expiresAt }), {
-    keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-  });
+  await saveSecret(keyPrefix + server, JSON.stringify({ token, expiresAt }));
   return session;
 }
 
 export async function restoreSession() {
   const server = await serverKey();
-  const raw = await SecureStore.getItemAsync(keyPrefix + server);
+  const raw = await readSecret(keyPrefix + server);
   if (raw === null) return null;
   let saved;
   try { saved = JSON.parse(raw); } catch { throw new Unauthorized(); }
@@ -160,7 +158,7 @@ export async function restoreSession() {
 }
 
 export async function forgetSession() {
-  await SecureStore.deleteItemAsync(keyPrefix + await serverKey());
+  await removeSecret(keyPrefix + await serverKey());
 }
 
 export type CardHistory = {
