@@ -73,13 +73,17 @@ npm run web
 
 | ファイル | 役割 |
 |---|---|
-| `src/secureStore.ts` / `src/secureStore.web.ts` | トークンの保存先。web は `localStorage` |
+| `src/secureStore.ts` / `src/secureStore.web.ts` | トークンの保存先。web は `sessionStorage` |
 | `src/fileStore.ts` / `src/fileStore.web.ts` | 端末内の保存。web は `localStorage` に同じ形で実装 |
 | `src/csvFile.ts` / `src/csvFile.web.ts` | CSV の書き出し。web は Blob を作って `<a download>` で保存 |
 
 末尾が `.web.ts` のファイルは、web のときだけ Metro が自動で選びます。呼ぶ側はプラットフォームを意識しません。
 
-`localStorage` は 5MB 前後が上限で、写真や音声は入りません。PC で撮影・録音ができないのはこのためです。共用の PC では、使い終わったら「サインアウト」してください。
+`localStorage` は 5MB 前後が上限で、写真や音声は入りません。PC で撮影・録音ができないのはこのためです。上限を超えたときは保存されずにエラーになります（黙って消えることはありません）。
+
+トークンは `sessionStorage` に置いているので、**ブラウザのタブを閉じると自動でサインアウト**します。同じタブでの再読み込みでは切れません。共用の PC での置き忘れを避けるためです。毎回サインインするのが煩わしい場合は `src/secureStore.web.ts` の `sessionStorage` を `localStorage` に変えてください（閉じても残るようになります）。
+
+名刺一覧でウィンドウ幅を変えてカラム数が切り替わると、スクロール位置は先頭に戻ります。カードの高さが画像の有無でまちまちなため、位置を正確に戻せないためです。
 
 ## アカウントの実機確認（Issue #31）
 

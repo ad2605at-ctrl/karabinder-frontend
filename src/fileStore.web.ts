@@ -21,11 +21,20 @@ type Tree = Record<string, Entry>;
 
 const STORE_KEY = 'karabinder-files';
 
+// 直前に読んだ木。exists や list() のたびに保存領域全体を JSON.parse すると、
+// 名刺が増えるほど一覧が遅くなるため、1 回分だけ覚えておく。
+// 同じタブの書き込みでは下の writeTree が入れ替える。
+let cached: { raw: string; tree: Tree } | null = null;
+
 function readTree(): Tree {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return {};
-    const raw = window.localStorage.getItem(STORE_KEY);
-    return raw ? (JSON.parse(raw) as Tree) : {};
+    const raw = window.localStorage.getItem(STORE_KEY) ?? '';
+    // 別のタブが書き換えた場合も raw が変わるので、ここで気づける。
+    if (cached && cached.raw === raw) return cached.tree;
+    const tree = raw ? (JSON.parse(raw) as Tree) : {};
+    cached = { raw, tree };
+    return tree;
   } catch {
     // 壊れた JSON やプライベートウィンドウでは、空として扱う。
     return {};
@@ -35,11 +44,14 @@ function readTree(): Tree {
 function writeTree(tree: Tree) {
   try {
     if (typeof window === 'undefined' || !window.localStorage) throw new Error('localStorage が無い');
-    window.localStorage.setItem(STORE_KEY, JSON.stringify(tree));
+    const raw = JSON.stringify(tree);
+    window.localStorage.setItem(STORE_KEY, raw);
+    cached = { raw, tree };
   } catch (cause) {
     // 保存できなかったことは、握りつぶさずに呼び出し側へ伝える。
     // 黙って捨てると、下書きやタグが保存されたように見えて、
     // 読み直したときに消えている（利用者にはエラーも出ない）。
+    cached = null;
     throw new Error(
       'このブラウザではこれ以上保存できません。不要な下書きを消すか、スマホで操作してください。',
       { cause },
@@ -94,6 +106,17 @@ abstract class Entity {
     return new Directory('/' + segments.join('/'));
   }
 
+  /**
+   * 移動・複製の行き先のパスを決める。
+   *
+   * native と同じ規則にそろえる: 相手が「既にあるディレクトリ」なら
+   * その下に同じ名前で入れ、そうでなければ相手のパスに名前を変える。
+   * File と Directory で意味が食い違わないよう、1 箇所にまとめる。
+   */
+  protected destinationFor(target: Entity) {
+    return readTree()[target.path]?.kind === 'dir' ? target.path + '/' + this.name : target.path;
+  }
+
   /** 自分と、自分より下にあるものを全部消す。 */
   delete() {
     const tree = readTree();
@@ -146,7 +169,7 @@ export class Directory extends Entity {
   /** 中身ごと移す。 */
   async move(target: Directory | File) {
     const tree = readTree();
-    const destination = target instanceof Entity ? target.path : String(target);
+    const destination = this.destinationFor(target);
     const prefix = this.path + '/';
     for (const key of Object.keys(tree)) {
       if (key !== this.path && !key.startsWith(prefix)) continue;
@@ -199,8 +222,7 @@ export class File extends Entity {
     const tree = readTree();
     const entry = tree[this.path];
     if (!entry) return;
-    // 移す先がディレクトリなら、その下に同じ名前で置く。
-    const destination = target instanceof Directory ? target.path + '/' + this.name : target.path;
+    const destination = this.destinationFor(target);
     tree[destination] = entry;
     delete tree[this.path];
     writeTree(tree);
@@ -210,7 +232,7 @@ export class File extends Entity {
     const tree = readTree();
     const entry = tree[this.path];
     if (!entry) throw new Error('このブラウザではファイルの複製に対応していません。');
-    const destination = target instanceof Directory ? target.path + '/' + this.name : target.path;
+    const destination = this.destinationFor(target);
     tree[destination] = entry;
     writeTree(tree);
   }

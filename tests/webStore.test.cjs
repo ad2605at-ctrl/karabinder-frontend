@@ -21,11 +21,13 @@ function load(file) {
 /** ブラウザの localStorage の代わり。 */
 function fakeWindow() {
   const items = new Map();
-  global.window = { localStorage: {
+  const storage = {
     getItem: key => items.get(key) ?? null,
     setItem: (key, value) => { items.set(key, String(value)); },
     removeItem: key => { items.delete(key); },
-  } };
+  };
+  // 端末内の保存は localStorage、トークンは sessionStorage を使う
+  global.window = { localStorage: storage, sessionStorage: storage };
   return items;
 }
 
@@ -84,6 +86,50 @@ test('move はディレクトリの中身ごと移し、元は残らない', asy
   assert.equal(new File(Paths.document, '1', 'record.json').exists, true);
 });
 
+test('move の行き先は、File と Directory で同じ規則になる', async () => {
+  fakeWindow();
+  const { Directory, File, Paths } = load('fileStore.web.ts');
+  const box = new Directory(Paths.document, 'box');
+  box.create();
+
+  // 相手が「既にあるディレクトリ」なら、その下に同じ名前で入る
+  const file = new File(Paths.document, 'note.json');
+  await file.write('{}');
+  await file.move(box);
+  assert.equal(new File(box, 'note.json').exists, true);
+  assert.equal(file.exists, false);
+
+  const folder = new Directory(Paths.document, 'folder');
+  folder.create();
+  await new File(folder, 'a.json').write('a');
+  await folder.move(box);
+  assert.equal(new File(box, 'folder', 'a.json').exists, true, 'ディレクトリも下に入る');
+  assert.equal(folder.exists, false);
+});
+
+test('move の行き先が無ければ、名前を変える', async () => {
+  fakeWindow();
+  const { Directory, File, Paths } = load('fileStore.web.ts');
+  const pending = new Directory(Paths.document, '.pending-1');
+  pending.create();
+  await new File(pending, 'record.json').write('{}');
+  // records.ts の使い方。行き先はまだ無いので「名前を変える」になる
+  await pending.move(new Directory(Paths.document, '1'));
+  assert.equal(new File(Paths.document, '1', 'record.json').exists, true);
+  assert.equal(new Directory(Paths.document, '1', '.pending-1').exists, false, '下に入ってはいけない');
+  assert.equal(pending.exists, false);
+});
+
+test('別のタブが書き換えたら、次に読むときに気づく', async () => {
+  const items = fakeWindow();
+  const { Directory, Paths } = load('fileStore.web.ts');
+  const directory = new Directory(Paths.document, 'g');
+  assert.equal(directory.exists, false);
+  // 別のタブが直接書き換えた状況
+  items.set('karabinder-files', JSON.stringify({ '/document': { kind: 'dir' }, '/document/g': { kind: 'dir' } }));
+  assert.equal(directory.exists, true, 'キャッシュが残っていると false のままになる');
+});
+
 test('バイト列の書き込みは、理由の分かる例外にする', async () => {
   fakeWindow();
   const { Directory, File, Paths } = load('fileStore.web.ts');
@@ -119,7 +165,7 @@ test('localStorage が使えないブラウザでは、保存しようとする�
   assert.throws(() => new Directory(Paths.document, 'f').create(), /これ以上保存できません/);
 });
 
-test('トークンは保存・読み出し・削除ができる', async () => {
+test('トークンは sessionStorage に置き、保存・読み出し・削除ができる', async () => {
   fakeWindow();
   const store = load('secureStore.web.ts');
   assert.equal(await store.readSecret('token'), null);
@@ -127,6 +173,21 @@ test('トークンは保存・読み出し・削除ができる', async () => {
   assert.equal(await store.readSecret('token'), 'abc');
   await store.removeSecret('token');
   assert.equal(await store.readSecret('token'), null);
+});
+
+test('トークンは localStorage には残さない（閉じたら消える）', async () => {
+  const items = fakeWindow();
+  // sessionStorage だけ別物にして、どちらに書かれるかを見る
+  const session = new Map();
+  global.window.sessionStorage = {
+    getItem: key => session.get(key) ?? null,
+    setItem: (key, value) => { session.set(key, String(value)); },
+    removeItem: key => { session.delete(key); },
+  };
+  const store = load('secureStore.web.ts');
+  await store.saveSecret('karabinder.session.x', '{"token":"abc"}');
+  assert.equal(session.get('karabinder.session.x'), '{"token":"abc"}');
+  assert.equal(items.has('karabinder.session.x'), false, 'localStorage に残ってはいけない');
 });
 
 test('localStorage が使えないブラウザでは、理由の分かる例外にする', async () => {

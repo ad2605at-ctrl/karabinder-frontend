@@ -1,20 +1,27 @@
 // 認証トークンの保存先（PC のブラウザ）。
 //
-// localStorage にした理由:
-//   ブラウザには Keychain に当たる保管庫が無い。sessionStorage ではタブを閉じると
-//   消えて毎回サインインになるため、localStorage に置く。
-//   同じブラウザを使う人には読める点が端末版と違う。共用の PC では
-//   「サインアウト」で消す運用になる。
+// sessionStorage にした理由:
+//   ブラウザには Keychain に当たる保管庫が無く、どこに置いても
+//   同じオリジンで動くスクリプトからは読める。せめて「残り続けない」
+//   ようにしたいので、タブを閉じると消える sessionStorage を使う。
+//
+//   localStorage だと、共用の PC でサインアウトを忘れたときに、
+//   次に使う人がそのままサインイン状態になる。PC は閲覧が主な用途で、
+//   毎日何度も開くものではないため、「ブラウザを閉じたら再サインイン」
+//   の手間よりも消えることを優先した。
+//
+//   同じタブでの再読み込みでは消えないので、操作中にサインインが
+//   切れることはない。
 //
 // 値が JSON であることは呼び出し側（session.ts）が保証する。
 const unavailable = 'このブラウザではサインイン状態を保存できません。';
 
 function store() {
-  // プライベートウィンドウや設定で localStorage が塞がれていると
+  // プライベートウィンドウや設定で塞がれていると、
   // 参照しただけで例外になることがあるので、ここで包む。
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return null;
-    return window.localStorage;
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    return window.sessionStorage;
   } catch {
     return null;
   }

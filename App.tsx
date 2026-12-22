@@ -492,7 +492,12 @@ function AccountList({ session, signOut, expired }: {
           </View>
           <FlatList
             ref={list}
-            // numColumns を変えるときは作り直しが要るので、key に入れる
+            // numColumns を変えるときは作り直しが要るので、key に入れる。
+            // 作り直しでスクロール位置は先頭に戻る。見ていた位置を覚えて
+            // scrollToIndex で戻す方法を試したが、カードの高さが画像の有無で
+            // まちまちなため getItemLayout を書けず、まだ描画していない件を
+            // 指すと "scrollToIndex out of range" になった。
+            // 高さを揃えるまでは、先頭に戻る方を受け入れる。
             key={columns}
             numColumns={columns}
             columnWrapperStyle={columns > 1 ? styles.columnWrapper : undefined}
